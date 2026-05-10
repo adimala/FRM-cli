@@ -2,6 +2,7 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { get } from '../client.js';
 import type { Config } from '../env.js';
+import type { FrmPlayer } from '../frm-types.js';
 import { captureSnapshot, loadSnapshot, computeDiff, buildPrompt } from './sessionDiff.js';
 
 type Payload = Record<string, string>;
@@ -12,24 +13,31 @@ type Handler = (p: Payload) => Promise<string[]>;
 
 const HOUR_MS = 60 * 60 * 1000;
 
-async function fetchOnlinePlayers(cfg: Config): Promise<string[]> {
+// Returns null when FRM is unreachable — callers must skip state mutations on null.
+async function fetchOnlinePlayers(cfg: Config): Promise<string[] | null> {
   try {
-    const data = (await get(cfg, '/getPlayer')) as any[];
+    const data = await get<FrmPlayer[]>(cfg, '/getPlayer');
     return (Array.isArray(data) ? data : [])
-      .filter((p: any) => p.Online === true || p.Online === 'true' || p.Online === 1)
-      .map((p: any) => String(p.Name ?? p.PlayerName ?? ''))
+      .filter((p) => p.Online === true || p.Online === 'true' || p.Online === 1)
+      .map((p) => String(p.Name ?? p.PlayerName ?? ''))
       .filter(Boolean);
   } catch {
-    return [];
+    return null;
   }
 }
+
+// Max concurrent Claude subprocesses. Events that arrive when the cap is reached are
+// dropped with a stderr log — prevents a noisy webhook source from forking unboundedly.
+const MAX_SPAWNS = 4;
+let activeSpawns = 0;
 
 export async function serve(cfg: Config, opts: { port?: number; model?: string } = {}) {
   const port = opts.port ?? 7070;
   const model = opts.model ?? 'haiku';
 
   // Seed tracking set on startup so the first events have a baseline to diff against.
-  const knownOnline = new Set<string>(await fetchOnlinePlayers(cfg));
+  const initial = await fetchOnlinePlayers(cfg);
+  const knownOnline = new Set<string>(initial ?? []);
   process.stdout.write(
     `[session] tracking ${knownOnline.size} online player(s): ${[...knownOnline].join(', ') || 'none'}\n`
   );
@@ -39,6 +47,10 @@ export async function serve(cfg: Config, opts: { port?: number; model?: string }
   const HANDLERS: Record<string, Handler> = {
     player_offline: async () => {
       const current = await fetchOnlinePlayers(cfg);
+      if (current === null) {
+        process.stderr.write('[session] FRM unavailable, skipping player_offline sync\n');
+        return [];
+      }
       const currentSet = new Set(current);
       const wentOffline = [...knownOnline].filter((n) => !currentSet.has(n));
 
@@ -54,6 +66,10 @@ export async function serve(cfg: Config, opts: { port?: number; model?: string }
 
     player_online: async () => {
       const current = await fetchOnlinePlayers(cfg);
+      if (current === null) {
+        process.stderr.write('[session] FRM unavailable, skipping player_online sync\n');
+        return [];
+      }
       const cameOnline = current.filter((n) => !knownOnline.has(n));
 
       for (const n of current) knownOnline.add(n);
@@ -125,14 +141,21 @@ export async function serve(cfg: Config, opts: { port?: number; model?: string }
     const ts = new Date().toISOString();
     process.stdout.write(`[${ts}] event=${event}\n`);
 
-    // Acknowledge before async work so FRM doesn't time out waiting
+    // Acknowledge before async work so FRM doesn't time out waiting.
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, event }));
 
-    const prompts = await handler(payload);
-    for (const prompt of prompts) {
-      process.stdout.write(`[${ts}] → ${prompt.slice(0, 120)}...\n`);
-      runClaude(prompt, model);
+    // Run handler and spawn Claude for each returned prompt. Exceptions are logged
+    // to stderr (the 200 is already sent, so we can't signal failure to FRM).
+    try {
+      const prompts = await handler(payload);
+      for (const prompt of prompts) {
+        process.stdout.write(`[${ts}] → ${prompt.slice(0, 120)}...\n`);
+        runClaude(prompt, model);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`[frm serve] handler error for event=${event}: ${msg}\n`);
     }
   });
 
@@ -143,14 +166,19 @@ export async function serve(cfg: Config, opts: { port?: number; model?: string }
     });
     server.listen(port, '0.0.0.0', () => {
       process.stdout.write(`[frm serve] listening on port ${port}\n`);
-      process.stdout.write(`[frm serve] webhook URL: http://<your-ip>:${port}\n`);
+      process.stdout.write(`[frm serve] webhook URL: http://${process.env.FRM_SERVE_HOST ?? '0.0.0.0'}:${port}\n`);
       process.stdout.write(`[frm serve] model: ${model}\n`);
       process.stdout.write(`[frm serve] known events: ${Object.keys(HANDLERS).join(', ')}\n`);
     });
   });
 }
 
-function runClaude(prompt: string, model: string) {
+function runClaude(prompt: string, model: string): void {
+  if (activeSpawns >= MAX_SPAWNS) {
+    process.stderr.write(`[frm serve] spawn cap (${MAX_SPAWNS}) reached, dropping prompt\n`);
+    return;
+  }
+  activeSpawns++;
   const child = spawn(
     'claude',
     ['--print', prompt, '--allowedTools', 'Bash', '--dangerously-skip-permissions', '--model', model],
@@ -164,6 +192,9 @@ function runClaude(prompt: string, model: string) {
 
   child.stdout?.on('data', (d: Buffer) => process.stdout.write(`[claude] ${d}`));
   child.stderr?.on('data', (d: Buffer) => process.stderr.write(`[claude:err] ${d}`));
-  child.on('exit', (code) => process.stdout.write(`[claude] done (exit ${code ?? '?'})\n`));
+  child.on('exit', (code) => {
+    activeSpawns--;
+    process.stdout.write(`[claude] done (exit ${code ?? '?'})\n`);
+  });
   child.on('error', (err) => process.stderr.write(`[claude:spawn] ${err.message}\n`));
 }
