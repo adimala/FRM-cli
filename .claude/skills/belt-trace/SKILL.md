@@ -1,7 +1,11 @@
 ---
 name: belt-trace
 description: Trace a conveyor route in Satisfactory using throughput monitors and smart-splitter rules to find the segment that breaks. Use when the user asks "where does this item go", "trace the belt to X", "follow the conveyor from Y", "why isn't <item> reaching Z", or after triage-starvation rules out local issues and points upstream.
+model: inherit
+effort: high
 ---
+
+> **Model note:** This skill requires spatial and splitter-rule reasoning across multiple hops. If the route is complex or coverage is sparse, recommend the user switch to Opus: `/model claude-opus-4-7`.
 
 # belt-trace
 

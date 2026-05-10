@@ -1,6 +1,8 @@
 ---
 name: triage-starvation
 description: Walk back from a starved Satisfactory machine (productivity < 100%) to its root cause. Use when the user asks "why is X starved", "why isn't Y running at 100%", "what's bottlenecking Z", or after coach-now flags a low-throughput item. Leads with per-machine productivity (the in-game efficiency stat). Branches on 0% (likely connection issue) vs partial (upstream supply). Ignores intermediate cascades.
+model: claude-opus-4-7
+effort: high
 ---
 
 # triage-starvation
@@ -80,6 +82,8 @@ The starved ingredient identified in Phase A is now the new target.
    - **A miner is hard-capped** (`prodPercent: 100` and `currentProd` matches its tier × purity rate). Recommend a higher-Mk miner, an overclock, or exploiting another node. Use `frm resources` to find unexploited nodes of the same item.
 
 7. **Don't chase intermediate cascades.** If a middle-tier producer is at 50%, that's typically a *symptom* of its upstream starvation, not the root cause. Walk further back. The actual root is at the start of the chain (raw extraction, base smelting) or a connection failure at one specific hop.
+
+8. **Advisor checkpoint — before declaring the root cause.** Call `advisor()` to sanity-check your reasoning chain, especially when the chain is more than 2 hops deep or when the evidence for the stop condition is ambiguous. The advisor sees all your tool calls and telemetry reads; it will catch misread enums, skipped branches, or a cascade you mistook for a root.
 
 ## Output format
 

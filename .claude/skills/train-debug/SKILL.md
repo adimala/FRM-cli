@@ -1,6 +1,8 @@
 ---
 name: train-debug
 description: Diagnose stuck, idle, or derailed Satisfactory trains using FRM signal + train state telemetry. Use when the user asks "why is the train stuck", "why isn't the train moving", "train deadlock", "trains aren't running", "what's blocking the train to X", or after coach-now flags train issues. Read-only — reports the diagnosis and offers to ping the offending signal/junction; the player makes the fix.
+model: claude-opus-4-7
+effort: high
 ---
 
 # train-debug
@@ -41,7 +43,9 @@ Walk a misbehaving train back to its likely cause using FRM's train + signal end
 3. **Cross-reference invalid blocks.**
    If `summary.invalidBlocks > 0`, an entire signal block is malformed (missing exit signals, broken track). List those as systemic issues even if no specific train is currently stuck on them — they will cause future deadlocks.
 
-4. **Output: one diagnosis per problem train.**
+4. **Advisor checkpoint — before delivering the diagnosis.** Call `advisor()` to verify your interpretation of the signal aspect enums and deadlock reasoning. A wrong diagnosis means another call to `/getTrains` or `/getTrainSignals` — endpoints that can crash the FRM server — so get it right the first time.
+
+6. **Output: one diagnosis per problem train.**
    Format: `<train name> — <issue> — <likely cause from telemetry> — <suggested action>`. Then offer to ping the suspect signal/junction.
 
    Don't combine causes ("could be A or B"). If telemetry is ambiguous, name the one check the player has to do physically (e.g. "walk the track between station X and signal at (-12340, 4520) — telemetry says path is blocked but doesn't show why").

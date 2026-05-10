@@ -1,6 +1,8 @@
 ---
 name: power-audit
 description: Diagnose Satisfactory power network state and brownout risk using live FRM telemetry. Use when the user asks "is power OK", "why are lights flickering", "what's tripping the fuse", "any brownout risk", or coach-now flags a power alert. Identifies fuel-stall cascades, water-loop deadlocks, fuse trips, biomass burnouts, and overclock risks per circuit.
+model: claude-opus-4-7
+effort: high
 ---
 
 # power-audit
@@ -56,6 +58,8 @@ If you see all three on a circuit, brownout will trip when the next overclocked 
    - **Biomass cliff**: `Build_GeneratorBiomass_Automated_C` with `FuelInventory[0].Amount == 0` and no upstream feeder → generator just stopped. If multiple at once → manual feeding stopped; user needs to swap to coal+ asap.
 
 6. **Headroom math.** Sum `PowerProduction` across all circuits. Sum `PowerConsumed`. Sum `PowerCapacity` (potential, not current). Report the three numbers and the headroom (capacity - consumed). If headroom < 10% of capacity, call it a problem.
+
+7. **Advisor checkpoint — before delivering the diagnosis.** Call `advisor()` if you've identified a cascade pattern (fuel-stall, water-loop deadlock, biomass cliff) or if more than one circuit shows risk. Multi-system cascades are easy to mis-attribute; the advisor sees your full telemetry read and can catch a misidentified cause.
 
 ## Output format
 

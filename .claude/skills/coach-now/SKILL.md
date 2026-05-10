@@ -1,6 +1,8 @@
 ---
 name: coach-now
 description: Pulse check on the running Satisfactory factory using live FRM telemetry. Use when the user asks "how's the factory doing", "what's going on", "any problems right now", or "/coach-now". Returns a tight narrated state report and surfaces the top 1-3 issues with recommended next actions.
+model: inherit
+effort: medium
 ---
 
 # coach-now

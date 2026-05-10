@@ -8,5 +8,29 @@
     "type": "command",
     "command": "pwsh -NoProfile -File C:/Users/Anthony/.claude/satisfactory-statusline.ps1",
     "refreshInterval": 30000
+  },
+  "hooks": {
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "frm status"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh -NoProfile -File C:/Users/Anthony/.claude/satisfactory-notify.ps1",
+            "shell": "powershell",
+            "async": true
+          }
+        ]
+      }
+    ]
   }
 }

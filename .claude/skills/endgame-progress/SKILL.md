@@ -1,7 +1,11 @@
 ---
 name: endgame-progress
 description: Summarize Phase 5+ readiness in Satisfactory — claimed/unclaimed Mercer Spheres and Somersloops, MAM research progress, power slug coverage, schematic completion. Use when the user asks "how close to endgame", "what's left to research", "what alien tech can I unlock", "where should I scan next", "am I ready for project assembly", or "what should I be working on for progression".
+model: inherit
+effort: high
 ---
+
+> **Model note:** This skill synthesizes progression across multiple research and artifact systems. For full planning depth, recommend the user switch to Opus: `/model claude-opus-4-7`.
 
 # endgame-progress
 

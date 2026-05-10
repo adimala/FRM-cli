@@ -1,6 +1,8 @@
 ---
 name: hypertube-plan
 description: Plan a hypertube cannon between two locations in Satisfactory. Use when the user asks "build a hypertube cannon to X", "how do I cannon from A to B", "fastest way to get from X to Y", "how many entrances to reach Z", "launch me to X", or anything involving hypertube travel between factories. Computes approximate entrance count, launch angle, and heading; pings the launch origin and predicted landing.
+model: inherit
+effort: medium
 ---
 
 # hypertube-plan

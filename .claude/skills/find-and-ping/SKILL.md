@@ -1,6 +1,8 @@
 ---
 name: find-and-ping
 description: Locate something in the running Satisfactory game and drop a world ping at its coordinates so the player can navigate to it. Use when the user asks "where is X", "show me Y", "ping Z", "find the nearest…", "ping the nearest hard drive / crash site / drop pod / resource node / idle machine / derailed train / player". Resolves buildings, players, idle machines, resource nodes, trains, storage-by-item, drop pods (crash sites / hard drives), artifacts (Mercer Spheres, Somersloops), and crates via FRM, then calls `frm ping <x> <y> <z>`.
+model: inherit
+effort: low
 ---
 
 # find-and-ping

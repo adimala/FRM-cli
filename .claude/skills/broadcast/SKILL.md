@@ -1,6 +1,9 @@
 ---
 name: broadcast
 description: Send an in-game chat message visible to every player on the Satisfactory dedicated server. Use when the user asks to "tell everyone", "broadcast", "announce", "notify the server". Can also format common notifications (status digest, brownout warning, ping accompaniment).
+disable-model-invocation: true
+model: inherit
+effort: low
 ---
 
 # broadcast
