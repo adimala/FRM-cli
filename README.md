@@ -1,3 +1,5 @@
+> **Note:** This project is purely coded by AI, and its usage is intended for agentic AI.
+
 # satisfactory-ai
 
 An AI co-engineer for [Satisfactory](https://www.satisfactorygame.com/) — Coffee Stain Studios' first-person factory-builder set on an alien planet, where you automate the production of increasingly complex parts to ship through a Space Elevator.
