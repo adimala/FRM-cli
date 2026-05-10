@@ -13,6 +13,9 @@ import { trainsHealth } from './commands/trainsHealth.js';
 import { dispatch as hypertubeDispatch } from './commands/hypertube.js';
 import { serve } from './commands/serve.js';
 import { baselineAllPlayers } from './commands/sessionDiff.js';
+import { beltGraph } from './commands/beltGraph.js';
+import { buildRecipeDb, formatRecipeDb } from './commands/recipeDb.js';
+import { solvePlan } from './commands/plan.js';
 import { get, post, FrmError } from './client.js';
 import { healthCheck, queryServerState, passwordlessLogin, passwordLogin } from './serverState.js';
 
@@ -52,12 +55,30 @@ Read commands (output JSON to stdout for piping into jq / ConvertFrom-Json):
                  [--tree NAME]     Use --all to include both.
                  [--all]
   recipes                          Recipe DB
+  recipe-db [--unlocked-only]      Normalized manufacturing recipe DB with unlock state.
+            [--item NAME]          --unlocked-only hides recipes from unpurchased milestones/alts.
+                                   --item filters to recipes producing a matching item.
+  plan --target ITEM --rate N      Production plan: recipe tree + machine counts for N/min of ITEM.
+       [--unlocked-only]           Uses LP to minimize weighted raw-resource consumption.
+       [--weights key:val,...]     --unlocked-only restricts to purchased recipes.
+                                   --weights overrides per-item resource weights (e.g. Desc_OreIron_C:2).
   schematics                       Schematics / tier progression
   mods                             Installed mod list
   status                           Aggregate snapshot (power + prod + machines + alerts)
   factory-map [--radius N]         Cluster all producing buildings into named factory zones.
-              [--auto] [--min N]   --auto picks radius from data; --min sets min cluster size (default 3).
+              [--auto] [--min N]   --auto picks radius from data; --min sets min cluster size (default 2).
               [--no-cache]         Caches result to .frm-cache/factory-map.json for factory-zone.
+  belt-graph [--pipes]             Stitch belt (or pipe) segments into connected chains.
+             [--snap N]            Belt-to-belt snap radius in cm (default 10).
+             [--junction-snap N]   Belt-to-splitter/merger snap radius in cm (default 300).
+             [--building-snap N]   Belt-to-building snap radius in cm (default 600).
+             [--dangling]          Use --pipes for getPipes instead of getBelts.
+             [--stats]             Belt mode also fetches getLifts, getSplitterMerger,
+                                   and getFactory to annotate chain endpoints.
+                                   --dangling shows only chains with unconnected ends.
+                                   --stats returns summary rows instead of full segment
+                                   lists. Check avgSegmentsPerChain: >> 1 = FRM returns
+                                   individual pieces; ≈ 1 = FRM returns full runs.
   bottlenecks [--threshold N]      Classify each starved item as producer-starved,
               [--top N]            producer-capped, or distribution-issue. Surfaces
                                    saturated belts globally. Headline diagnostic.
@@ -285,6 +306,45 @@ async function main() {
       }));
       return;
     case 'recipes': out(await reads.recipes(cfg)); return;
+    case 'recipe-db': {
+      const db = await buildRecipeDb(cfg);
+      out(formatRecipeDb(db, {
+        unlockedOnly: flags['unlocked-only'] === true,
+        item: typeof flags.item === 'string' ? flags.item : undefined,
+      }));
+      return;
+    }
+    case 'plan': {
+      const target = typeof flags.target === 'string' ? flags.target : undefined;
+      const rate = num(flags.rate);
+      if (!target) die('plan requires --target <item-name-or-className>');
+      if (!rate || rate <= 0) die('plan requires --rate <N> (items per minute)');
+      const weightsRaw = typeof flags.weights === 'string' ? flags.weights : undefined;
+      const resourceWeights: Record<string, number> = {};
+      if (weightsRaw) {
+        for (const pair of weightsRaw.split(',')) {
+          const [k, v] = pair.split(':');
+          const w = parseFloat(v ?? '');
+          if (k && Number.isFinite(w)) resourceWeights[k.trim()] = w;
+        }
+      }
+      // Resolve target className: try exact match, then case-insensitive name search
+      const db = await buildRecipeDb(cfg);
+      let targetClassName = target;
+      if (!target.startsWith('Desc_')) {
+        const q = target.toLowerCase();
+        for (const [cn, name] of db.itemNames) {
+          if (name.toLowerCase().includes(q)) { targetClassName = cn; break; }
+        }
+      }
+      out(await solvePlan(cfg, {
+        targetClassName,
+        targetRate: rate,
+        unlockedOnly: flags['unlocked-only'] !== false,
+        resourceWeights,
+      }));
+      return;
+    }
     case 'schematics': out(await reads.schematics(cfg)); return;
     case 'mods': out(await reads.mods(cfg)); return;
     case 'status': out(await status(cfg)); return;
@@ -350,7 +410,7 @@ async function main() {
     case 'factory-map': {
       const radius = num(flags.radius);
       const auto = flags.auto === true || radius === undefined;
-      const minSize = num(flags.min, 3);
+      const minSize = num(flags.min, 2);
       const portPad = num(flags['port-pad']);
       const map = await buildFactoryMap(cfg, { radius, auto, minSize, portPaddingCm: portPad });
       let cache: string | null = null;
@@ -358,6 +418,16 @@ async function main() {
       out({ ...map, cachedTo: cache });
       return;
     }
+    case 'belt-graph':
+      out(await beltGraph(cfg, {
+        pipes: flags.pipes === true,
+        snapRadiusCm: num(flags.snap, 10),
+        junctionSnapCm: num(flags['junction-snap'], 300),
+        buildingSnapCm: num(flags['building-snap'], 600),
+        danglingOnly: flags.dangling === true,
+        stats: flags.stats === true,
+      }));
+      return;
     case 'bottlenecks':
       out(await bottlenecks(cfg, {
         threshold: num(flags.threshold, 90),

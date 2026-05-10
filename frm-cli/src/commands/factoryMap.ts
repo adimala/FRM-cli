@@ -5,7 +5,7 @@ import { get } from '../client.js';
 import type { Config } from '../env.js';
 import {
   bbox,
-  cluster,
+  clusterDBSCAN,
   distance2D,
   extractPoint,
   toLocated,
@@ -13,7 +13,7 @@ import {
   type Point,
 } from '../coord.js';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 4;
 const CACHE_PATH = resolve(process.cwd(), '.frm-cache', 'factory-map.json');
 
 export interface FactoryMapCluster {
@@ -23,7 +23,12 @@ export interface FactoryMapCluster {
   bbox: ReturnType<typeof bbox>;
   zRange: { min: number; max: number; span: number };
   buildingClasses: Record<string, number>;
-  power: { consumedMW: number; maxMW: number; circuits: number[] };
+  power: {
+    consumedMW: number;
+    maxMW: number;
+    circuits: number[];
+    generation: { producedMW: number; capacityMW: number } | null;
+  };
   overclock: { boostedCount: number; sloopedCount: number; avgClock: number; maxClock: number };
   health: { total: number; idle: number; idlePct: number; starvedRecipes: string[] };
   quadrant: string;
@@ -39,6 +44,7 @@ export interface FactoryMapCluster {
   };
   storage: Array<{ id: string; name: string; location: Point; items: Array<{ item: string; amount: number }> }>;
   nearestLandmark: { name: string; kind: string; distance: number } | null;
+  productionLineCount: number;
 }
 
 export interface FactoryMap {
@@ -48,10 +54,12 @@ export interface FactoryMap {
   autoRadius: boolean;
   inputBuildings: number;
   totalBuildings: number;
+  noiseBuildings: number;
   clusters: FactoryMapCluster[];
 }
 
 interface FactoryRow {
+  kind: 'factory' | 'generator';
   id: string;
   name: string;
   className: string;
@@ -68,10 +76,93 @@ interface FactoryRow {
   circuitId: number;
   production: Array<{ Name: string; MaxProd: number; CurrentProd: number }>;
   ingredients: Array<{ Name: string; MaxConsumed: number; CurrentConsumed: number; ConsPercent: number }>;
+  // generator-only
+  generationMW?: number;
+  maxGenerationMW?: number;
 }
 
-function autoRadius(points: Point[]): number {
-  if (points.length < 2) return 5000;
+// Fuel consumption rates per item ClassName at 100% overclock (items or m³ per min per generator).
+// Water (Desc_Water_C) appears in FuelInventory for coal/nuclear but has no standalone rate here —
+// the rate is implicit from the primary fuel entry above it in the FuelInventory array.
+const ITEM_FUEL_RATE: Record<string, number> = {
+  'Desc_LiquidFuel_C':        45,
+  'Desc_LiquidTurboFuel_C':   22.5,
+  'Desc_RocketFuel_C':        13.333,
+  'Desc_IonizedFuel_C':       6,
+  'Desc_Coal_C':              15,
+  'Desc_CompactedCoal_C':     8.4,
+  'Desc_PetroleumCoke_C':     25,
+  'Desc_NuclearFuelRod_C':    0.2,
+  'Desc_PlutoniumFuelRod_C':  0.1,
+  'Desc_Biofuel_C':           12,
+  'Desc_Water_C':             0,  // included to suppress fallback recipe name; rate is generator-class-specific
+};
+
+// Fallback recipe label by generator ClassName when FuelInventory is empty.
+const CLASS_RECIPE: Record<string, string> = {
+  'Build_GeneratorFuel_C':              'Fuel Generator',
+  'Build_GeneratorCoal_C':             'Coal Generator',
+  'Build_GeneratorNuclear_C':          'Nuclear Generator',
+  'Build_GeneratorGeoThermal_C':       'Geothermal Generator',
+  'Build_GeneratorBiomass_Automated_C':'Biomass Generator',
+  'Build_GeneratorIntegratedBiomass_C':'Biomass Generator',
+};
+
+function mapGeneratorToRow(g: any): FactoryRow {
+  const clockFactor = (g.CurrentPotential ?? 100) / 100;
+  const loadPct: number = g.LoadPercentage ?? 0;
+
+  // Both ProductionCapacity and PowerProductionPotential are already overclock-adjusted.
+  // Use ProductionCapacity first (always present when running); fall back to PowerProductionPotential.
+  const maxGenMW: number = g.ProductionCapacity ?? g.PowerProductionPotential ?? 0;
+  const curGenMW = maxGenMW * (loadPct / 100);
+
+  // Derive ingredients from FuelInventory items. FuelResource is a category string
+  // ("Liquid", "Solid", "Geothermal") — not a ClassName — and is unreliable for rate lookup.
+  const fuelInventory: Array<{ Name: string; ClassName: string }> = Array.isArray(g.FuelInventory) ? g.FuelInventory : [];
+  const primaryFuel = fuelInventory.find((item) => item.ClassName !== 'Desc_Water_C' && item.ClassName in ITEM_FUEL_RATE);
+  const recipe = primaryFuel
+    ? `${primaryFuel.Name} Generator`
+    : (CLASS_RECIPE[g.ClassName ?? ''] ?? (g.ClassName ?? '').replace(/^Build_/, '').replace(/_C$/, ''));
+
+  const ingredients: FactoryRow['ingredients'] = [];
+  for (const item of fuelInventory) {
+    const baseRate = ITEM_FUEL_RATE[item.ClassName];
+    if (baseRate === undefined || baseRate === 0) continue;
+    const maxConsumed = baseRate * clockFactor;
+    ingredients.push({
+      Name: item.Name,
+      MaxConsumed: round(maxConsumed, 3),
+      CurrentConsumed: round(maxConsumed * (loadPct / 100), 3),
+      ConsPercent: loadPct,
+    });
+  }
+
+  return {
+    kind: 'generator',
+    id: g.ID,
+    name: g.Name ?? 'Generator',
+    className: g.ClassName ?? '',
+    recipe,
+    location: extractPoint(g) ?? { x: 0, y: 0, z: 0 },
+    productivity: loadPct / 100,
+    manuSpeed: g.CurrentPotential ?? 100,
+    somersloops: 0,
+    powerShards: 0,
+    isConfigured: true,
+    isProducing: loadPct > 0,
+    powerConsumed: 0,
+    maxPowerConsumed: 0,
+    circuitId: -1,
+    production: [],
+    ingredients,
+    generationMW: round(curGenMW, 2),
+    maxGenerationMW: round(maxGenMW, 2),
+  };
+}
+
+function autoRadius(points: Point[], minR = 2000, maxR = 20000): number {
+  if (points.length < 2) return minR;
   // Median nearest-neighbor distance × 4, clamped.
   const dists: number[] = [];
   for (let i = 0; i < points.length; i++) {
@@ -86,12 +177,64 @@ function autoRadius(points: Point[]): number {
   dists.sort((a, b) => a - b);
   const median = dists[Math.floor(dists.length / 2)] ?? 1000;
   const r = median * 4;
-  return Math.max(2000, Math.min(20000, r));
+  return Math.max(minR, Math.min(maxR, r));
 }
 
 function clusterId(memberIds: string[]): string {
   const h = createHash('sha1').update([...memberIds].sort().join('|')).digest('hex');
   return `cluster:${h.slice(0, 8)}`;
+}
+
+interface ProductionLine {
+  centroid: Located;
+  members: Located[];
+  recipe: string;
+}
+
+// Pass 1: group same-recipe buildings into production lines using per-recipe dynamic epsilon.
+// Each group that DBSCAN clusters becomes one production line with a centroid for pass 2.
+// Buildings with no recipe and lone recipe buildings fall through as singletons.
+function groupByRecipe(
+  located: Located[],
+  rowById: Map<string, FactoryRow>,
+): { productionLines: ProductionLine[]; singletons: Located[] } {
+  const byRecipe = new Map<string, Located[]>();
+  const singletons: Located[] = [];
+
+  for (const loc of located) {
+    const recipe = (loc.id ? rowById.get(loc.id)?.recipe : undefined) ?? '';
+    if (!recipe) { singletons.push(loc); continue; }
+    const grp = byRecipe.get(recipe) ?? [];
+    grp.push(loc);
+    byRecipe.set(recipe, grp);
+  }
+
+  const productionLines: ProductionLine[] = [];
+
+  for (const [recipe, members] of byRecipe) {
+    if (members.length === 1) { singletons.push(members[0]); continue; }
+    // Tight per-recipe epsilon: calibrated for same-line building spacing (400–6000 cm)
+    const ε = autoRadius(members, 400, 6000);
+    const { clusters: lineClusters, noise: lineNoise } = clusterDBSCAN(members, ε, 2);
+    for (const lc of lineClusters) {
+      const ids = lc.members.map((m) => m.id!).filter(Boolean);
+      productionLines.push({
+        centroid: {
+          x: lc.center.x,
+          y: lc.center.y,
+          z: lc.center.z ?? 0,
+          name: recipe,
+          id: clusterId(ids),
+          raw: {},
+        },
+        members: lc.members,
+        recipe,
+      });
+    }
+    for (const loc of lineNoise) singletons.push(loc);
+  }
+
+  return { productionLines, singletons };
 }
 
 function dominantOutputs(buildings: FactoryRow[]): string[] {
@@ -102,6 +245,73 @@ function dominantOutputs(buildings: FactoryRow[]): string[] {
     }
   }
   return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([n]) => n);
+}
+
+// Highest ingredient count among buildings that produce a specific item.
+// Assembler (2 inputs) > Constructor (1 input), so higher-tier products rank first.
+function outputTier(buildings: FactoryRow[], item: string): number {
+  let max = 0;
+  for (const b of buildings) {
+    if ((b.production ?? []).some((p) => p.Name === item)) {
+      max = Math.max(max, (b.ingredients ?? []).length);
+    }
+  }
+  return max;
+}
+
+// Derive a zone name from its net-output flow.
+// Ranks net outputs by building complexity tier first (assembler > constructor),
+// then by throughput within the same tier. This prevents bulk commodities like
+// Concrete (constructor, 45/min) from outranking Modular Frame (assembler, 2/min)
+// just because they have higher item throughput.
+function flowStem(flow: FactoryMapCluster['recipeFlow'], buildings: FactoryRow[]): string {
+  // Generator-dominant zone: power wins the label when generators are the majority
+  // or there are enough to form a meaningful power plant (≥4 avoids single singletons winning).
+  const gens = buildings.filter((b) => b.kind === 'generator');
+  if (gens.length >= 4 || (gens.length > 0 && gens.length * 2 >= buildings.length)) {
+    const fuelNames = [...new Set(gens.map((b) => b.recipe.replace(/ Generator$/, '')).filter(Boolean))];
+    const capacityMW = gens.reduce((s, b) => s + (b.maxGenerationMW ?? 0), 0);
+    const stem = fuelNames.length === 1 ? `${fuelNames[0]} Power` : 'Mixed Power';
+    const mwStr = capacityMW > 0 ? ` (${gens.length} gens, ${Math.round(capacityMW)} MW)` : ` (${gens.length} gens)`;
+    return stem + mwStr;
+  }
+
+  const { outputs, intermediates } = flow;
+
+  if (outputs.length > 0) {
+    const ranked = [...outputs].sort((a, b) => {
+      const ta = outputTier(buildings, a.item);
+      const tb = outputTier(buildings, b.item);
+      if (tb !== ta) return tb - ta;               // higher tier first
+      return b.theoreticalPerMin - a.theoreticalPerMin; // throughput as tiebreaker
+    });
+    const top = ranked[0];
+    if (ranked.length === 1) return `${top.item} zone`;
+    // "X zone" if top item is the only one at its tier, or 60%+ of same-tier throughput
+    const sameTier = ranked.filter((o) => outputTier(buildings, o.item) === outputTier(buildings, top.item));
+    const tierTotal = sameTier.reduce((s, o) => s + o.theoreticalPerMin, 0);
+    // TODO: when the top item wins its tier, append lower-tier net outputs up to N
+    // items — e.g. "Modular Frame zone (+Concrete, Screws)" — so the dominant product
+    // wins the name but bulk commodity exports are still visible. Requires a
+    // maxSecondaryOutputs option threaded from buildLabel → flowStem.
+    if (sameTier.length === 1 || top.theoreticalPerMin / tierTotal >= 0.6) return `${top.item} zone`;
+    return `Mixed: ${ranked.slice(0, 3).map((o) => o.item).join(' + ')}`;
+  }
+
+  // No net outputs — everything produced here is also consumed here.
+  // Use top intermediate by combined throughput volume.
+  if (intermediates.length > 0) {
+    const top = intermediates[0]; // already sorted by producedPerMin + consumedPerMin desc
+    const total = intermediates.reduce((s, i) => s + i.producedPerMin + i.consumedPerMin, 0);
+    const topVol = top.producedPerMin + top.consumedPerMin;
+    if (intermediates.length === 1 || topVol / total >= 0.6) return `${top.item} zone`;
+    return `Mixed: ${intermediates.slice(0, 3).map((i) => i.item).join(' + ')}`;
+  }
+
+  // Truly empty/unconfigured zone — fall back to building count heuristic
+  const ranked = dominantOutputs(buildings);
+  if (ranked.length === 0) return 'Empty zone';
+  return `${ranked[0]} zone`;
 }
 
 function dominantStem(buildings: FactoryRow[]): string {
@@ -149,9 +359,10 @@ function buildLabel(
   buildings: FactoryRow[],
   stories: FactoryMapCluster['stories'],
   quad: string,
-  landmark: { name: string } | null
+  landmark: { name: string } | null,
+  flow: FactoryMapCluster['recipeFlow'],
 ): string {
-  const stem = dominantStem(buildings);
+  const stem = flowStem(flow, buildings);
   const sizeBits = [`${buildings.length} bldgs`];
   if (stories.count > 1) sizeBits.push(`${stories.count} floors`);
   const where = landmark ? `${quad} near ${landmark.name}` : quad;
@@ -214,7 +425,11 @@ function summarizeHealth(buildings: FactoryRow[]) {
   let idle = 0;
   const starved = new Set<string>();
   for (const b of buildings) {
-    if (b.isConfigured && (!b.isProducing || (b.productivity ?? 0) === 0)) idle++;
+    if (b.kind === 'generator') {
+      if ((b.productivity ?? 0) === 0) idle++;
+    } else {
+      if (b.isConfigured && (!b.isProducing || (b.productivity ?? 0) === 0)) idle++;
+    }
     for (const ing of b.ingredients ?? []) {
       if ((ing.ConsPercent ?? 100) < 90 && (ing.MaxConsumed ?? 0) > 0) {
         starved.add(`${b.recipe}:${ing.Name}`);
@@ -231,14 +446,26 @@ function summarizeHealth(buildings: FactoryRow[]) {
 
 function summarizePower(buildings: FactoryRow[]) {
   let consumed = 0;
-  let max = 0;
+  let maxConsumed = 0;
+  let produced = 0;
+  let capacity = 0;
   const circuits = new Set<number>();
   for (const b of buildings) {
-    consumed += b.powerConsumed ?? 0;
-    max += b.maxPowerConsumed ?? 0;
-    if (b.circuitId !== undefined && b.circuitId !== null) circuits.add(b.circuitId);
+    if (b.kind === 'generator') {
+      produced += b.generationMW ?? 0;
+      capacity += b.maxGenerationMW ?? 0;
+    } else {
+      consumed += b.powerConsumed ?? 0;
+      maxConsumed += b.maxPowerConsumed ?? 0;
+      if (b.circuitId !== undefined && b.circuitId !== null && b.circuitId >= 0) circuits.add(b.circuitId);
+    }
   }
-  return { consumedMW: round(consumed, 2), maxMW: round(max, 2), circuits: [...circuits].sort((a, b) => a - b) };
+  return {
+    consumedMW: round(consumed, 2),
+    maxMW: round(maxConsumed, 2),
+    circuits: [...circuits].sort((a, b) => a - b),
+    generation: capacity > 0 ? { producedMW: round(produced, 2), capacityMW: round(capacity, 2) } : null,
+  };
 }
 
 function summarizeClasses(buildings: FactoryRow[]) {
@@ -290,8 +517,12 @@ export async function buildFactoryMap(
   cfg: Config,
   opts: { radius?: number; auto?: boolean; minSize?: number; portPaddingCm?: number } = {}
 ): Promise<FactoryMap> {
-  const factory = await get(cfg, '/getFactory') as any[];
+  const [factory, generatorsRaw] = await Promise.all([
+    get(cfg, '/getFactory') as Promise<any[]>,
+    fetchSafe<any>(cfg, '/getGenerators'),
+  ]);
   const rows: FactoryRow[] = factory.map((r) => ({
+    kind: 'factory' as const,
     id: r.ID,
     name: r.Name,
     className: r.ClassName,
@@ -310,13 +541,41 @@ export async function buildFactoryMap(
     ingredients: r.ingredients ?? [],
   })).filter((r) => r.location.x !== 0 || r.location.y !== 0);
 
-  const located: Located[] = rows.map((r) => ({ ...r.location, name: r.recipe || r.name, id: r.id, raw: r }));
+  const genRows: FactoryRow[] = generatorsRaw
+    .map(mapGeneratorToRow)
+    .filter((r) => r.location.x !== 0 || r.location.y !== 0);
+  const allRows = [...rows, ...genRows];
+  console.error(`[factory-map] generators: ${genRows.length} from /getGenerators`);
 
-  const radius = opts.auto || opts.radius === undefined ? autoRadius(located) : opts.radius;
+  const rowById = new Map(allRows.map((r) => [r.id, r]));
+  const located: Located[] = allRows.map((r) => ({ ...r.location, name: r.recipe || r.name, id: r.id, raw: r }));
+
+  // Pass 1: recipe-based production line grouping
+  const { productionLines, singletons } = groupByRecipe(located, rowById);
+  console.error(`[factory-map] pass1: ${productionLines.length} production lines, ${singletons.length} singletons`);
+
+  // Pass 2 input: one centroid per production line + standalone singletons
+  const pass2Input: Located[] = [
+    ...productionLines.map((pl, i) => ({ ...pl.centroid, raw: { _plIdx: i } })),
+    ...singletons,
+  ];
+
+  const radius = opts.auto || opts.radius === undefined ? autoRadius(pass2Input) : opts.radius;
   const autoApplied = opts.auto || opts.radius === undefined;
-  const clusters = cluster(located, radius);
-  const minSize = opts.minSize ?? 3;
-  const filtered = clusters.filter((c) => c.count >= minSize);
+  console.error(`[factory-map] pass2 ε: ${Math.round(radius)} cm`);
+
+  // minPoints=1: every production line centroid and singleton is its own core point; no zone lost to noise
+  const { clusters } = clusterDBSCAN(pass2Input, radius, 1);
+  const minSize = opts.minSize ?? 2;
+
+  // Filter by underlying building count (not centroid/singleton count in pass2)
+  const filtered = clusters.filter((c) => {
+    let count = 0;
+    for (const point of c.members) {
+      count += point.raw?._plIdx !== undefined ? productionLines[point.raw._plIdx].members.length : 1;
+    }
+    return count >= minSize;
+  });
 
   // Pre-fetch ancillary data once
   const portPad = opts.portPaddingCm ?? 15000;
@@ -337,12 +596,21 @@ export async function buildFactoryMap(
     if (p) landmarks.push({ name: d.Name, kind: 'DroneStation', location: p });
   }
 
-  const rowById = new Map(rows.map((r) => [r.id, r]));
-
   const built: FactoryMapCluster[] = filtered.map((c) => {
-    const memberIds = c.members.map((m) => m.id!).filter(Boolean);
+    // Resolve each pass2 point back to its underlying building locations
+    const allMembers: Located[] = [];
+    let plCount = 0;
+    for (const point of c.members) {
+      if (point.raw?._plIdx !== undefined) {
+        allMembers.push(...productionLines[point.raw._plIdx].members);
+        plCount++;
+      } else {
+        allMembers.push(point);
+      }
+    }
+    const memberIds = allMembers.map((m) => m.id!).filter(Boolean);
     const buildings = memberIds.map((id) => rowById.get(id)!).filter(Boolean);
-    const box = c.bbox!;
+    const box = bbox(allMembers)!;
     const paddedBox = expandBBox(box, portPad)!;
 
     // Train stations inside padded bbox
@@ -401,9 +669,10 @@ export async function buildFactoryMap(
 
     const stories = detectStories(buildings);
     const quad = quadrant(box.center);
+    const flow = classifyFlow(buildings);
     return {
       id: clusterId(memberIds),
-      label: buildLabel(buildings, stories, quad, nearest),
+      label: buildLabel(buildings, stories, quad, nearest, flow),
       memberIds,
       bbox: box,
       zRange: { min: round(box.min.z, 1), max: round(box.max.z, 1), span: round(box.size.z, 1) },
@@ -413,22 +682,25 @@ export async function buildFactoryMap(
       health: summarizeHealth(buildings),
       quadrant: quad,
       stories,
-      recipeFlow: classifyFlow(buildings),
+      recipeFlow: flow,
       ports: { trainStations: trainPorts, droneStations: dronePorts },
       storage: storeInZone,
       nearestLandmark: nearest,
+      productionLineCount: plCount,
     };
   });
 
   built.sort((a, b) => b.health.total - a.health.total);
 
+  const clusteredIds = new Set(built.flatMap((c) => c.memberIds));
   return {
     schemaVersion: SCHEMA_VERSION,
     generatedAt: new Date().toISOString(),
     radius: round(radius, 0),
     autoRadius: autoApplied,
-    inputBuildings: rows.length,
-    totalBuildings: factory.length,
+    inputBuildings: allRows.length,
+    totalBuildings: factory.length + genRows.length,
+    noiseBuildings: allRows.filter((r) => !clusteredIds.has(r.id)).length,
     clusters: built,
   };
 }

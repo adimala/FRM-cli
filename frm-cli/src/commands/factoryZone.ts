@@ -23,9 +23,13 @@ export async function factoryZone(cfg: Config, idOrLabel: string) {
     throw new Error(`cluster "${idOrLabel}" not found. Known:\n  ${ids}`);
   }
 
-  const factory = (await get(cfg, '/getFactory')) as any[];
+  const [factory, generatorsRaw] = await Promise.all([
+    get(cfg, '/getFactory') as Promise<any[]>,
+    get(cfg, '/getGenerators').catch(() => []) as Promise<any[]>,
+  ]);
   const memberSet = new Set(cluster.memberIds);
   const live = factory.filter((b) => memberSet.has(b.ID));
+  const liveGens = (Array.isArray(generatorsRaw) ? generatorsRaw : []).filter((g: any) => memberSet.has(g.ID));
 
   const produced = new Map<string, { current: number; theoretical: number }>();
   const consumed = new Map<string, { current: number; theoretical: number }>();
@@ -99,16 +103,38 @@ export async function factoryZone(cfg: Config, idOrLabel: string) {
   outputs.sort((a, b) => b.theoreticalPerMin - a.theoreticalPerMin);
   intermediates.sort((a, b) => b.theoreticalPerMin - a.theoreticalPerMin);
 
+  let generationSummary: { producedMW: number; capacityMW: number; generatorCount: number; idle: number } | null = null;
+  if (liveGens.length > 0) {
+    let produced = 0;
+    let capacity = 0;
+    let genIdle = 0;
+    for (const g of liveGens) {
+      const loadPct: number = g.LoadPercentage ?? 0;
+      const clockFactor = (g.CurrentPotential ?? 100) / 100;
+      const cap = (g.ProductionCapacity ?? 0) || (g.PowerProductionPotential ?? 0) * clockFactor;
+      capacity += cap;
+      produced += cap * (loadPct / 100);
+      if (loadPct === 0) genIdle++;
+    }
+    generationSummary = {
+      producedMW: round(produced, 2),
+      capacityMW: round(capacity, 2),
+      generatorCount: liveGens.length,
+      idle: genIdle,
+    };
+  }
+
   return {
     cluster: { id: cluster.id, label: cluster.label, members: cluster.memberIds.length },
     bbox: cluster.bbox,
     nearestLandmark: cluster.nearestLandmark,
     cacheAge: cacheAge(map.generatedAt),
     live: {
-      buildings: live.length,
+      buildings: live.length + liveGens.length,
       producing,
       idle,
       power: { consumedMW: round(totalPowerConsumed, 2), maxMW: round(totalPowerMax, 2) },
+      generation: generationSummary,
       throughput: { inputs, intermediates, outputs },
       starved: starvedDetail.slice(0, 25),
     },
