@@ -167,6 +167,19 @@ interface Flags {
   [key: string]: string | boolean | undefined;
 }
 
+// Flags that take a value (--flag <value>). Any flag NOT in this set is treated as
+// boolean, preventing the parser from greedily eating a positional arg as a flag value
+// (e.g. `frm chat --something hi` would previously eat "hi" as --something's value).
+const VALUE_FLAGS = new Set([
+  'url', 'token', 'timeout', 'sf-api-url', 'sf-api-token',
+  'threshold', 'item', 'top', 'recipe', 'class', 'color', 'type', 'aspect',
+  'low-sat', 'min-confidence', 'near', 'radius', 'min', 'port-pad',
+  'snap', 'junction-snap', 'building-snap', 'model', 'port',
+  'password', 'level', 'target', 'rate', 'weights',
+  'heading', 'distance', 'from', 'max-entrances', 'snap-angle', 'snap-heading', 'g',
+  'id',
+]);
+
 function parseArgs(argv: string[]): { positional: string[]; flags: Flags } {
   const positional: string[] = [];
   const flags: Flags = {};
@@ -174,10 +187,14 @@ function parseArgs(argv: string[]): { positional: string[]; flags: Flags } {
     const a = argv[i];
     if (a.startsWith('--')) {
       const key = a.slice(2);
-      const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith('--')) {
-        flags[key] = next;
-        i++;
+      if (VALUE_FLAGS.has(key)) {
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith('--')) {
+          flags[key] = next;
+          i++;
+        } else {
+          flags[key] = true;
+        }
       } else {
         flags[key] = true;
       }
@@ -211,12 +228,49 @@ async function main() {
   }
   const { positional, flags } = parseArgs(argv);
   const command = positional[0];
+
+  // SF-only commands: require SF_API_URL but NOT FRM_URL/FRM_AUTH_TOKEN.
+  // Handle these before calling getConfig() so fresh installs can run `frm login`
+  // without FRM credentials configured yet.
+  const sfApiUrl = typeof flags['sf-api-url'] === 'string' ? flags['sf-api-url'] : process.env.SF_API_URL;
+  const sfApiToken = typeof flags['sf-api-token'] === 'string' ? flags['sf-api-token'] : process.env.SF_API_TOKEN;
+
+  if (command === 'login') {
+    if (!sfApiUrl) die('SF_API_URL not set (env or --sf-api-url). Format: https://host:port');
+    const password = typeof flags.password === 'string' ? flags.password : undefined;
+    const levelInput = typeof flags.level === 'string' ? flags.level : 'Client';
+    if (!['Client', 'Administrator', 'InitialAdmin'].includes(levelInput)) {
+      die(`invalid --level: ${levelInput}. Must be Client, Administrator, or InitialAdmin.`);
+    }
+    const result = password
+      ? await passwordLogin(sfApiUrl, password, levelInput as 'Client' | 'Administrator')
+      : await passwordlessLogin(sfApiUrl, levelInput as 'Client' | 'Administrator' | 'InitialAdmin');
+    if (!result.ok) die(`login failed: ${result.error}`);
+    out({
+      ok: true,
+      token: result.token,
+      level: levelInput,
+      hint: 'Add this to your .env as: SF_API_TOKEN=<token>',
+    });
+    return;
+  }
+
+  if (command === 'server-state') {
+    if (!sfApiUrl) die('SF_API_URL not set (env or --sf-api-url). Format: https://host:port');
+    if (sfApiToken) {
+      out(await queryServerState(sfApiUrl, sfApiToken));
+    } else {
+      out(await healthCheck(sfApiUrl));
+    }
+    return;
+  }
+
   const cfg = getConfig({
     url: typeof flags.url === 'string' ? flags.url : undefined,
     token: typeof flags.token === 'string' ? flags.token : undefined,
     timeoutMs: num(flags.timeout, undefined),
-    sfApiUrl: typeof flags['sf-api-url'] === 'string' ? flags['sf-api-url'] : undefined,
-    sfApiToken: typeof flags['sf-api-token'] === 'string' ? flags['sf-api-token'] : undefined,
+    sfApiUrl,
+    sfApiToken,
   });
 
   switch (command) {
@@ -349,34 +403,6 @@ async function main() {
     case 'mods': out(await reads.mods(cfg)); return;
     case 'status': out(await status(cfg)); return;
     case 'endpoints': out(await reads.endpoints(cfg)); return;
-    case 'login': {
-      if (!cfg.sfApiUrl) die('SF_API_URL not set (env or --sf-api-url). Format: https://host:port');
-      const password = typeof flags.password === 'string' ? flags.password : undefined;
-      const levelInput = typeof flags.level === 'string' ? flags.level : 'Client';
-      if (!['Client', 'Administrator', 'InitialAdmin'].includes(levelInput)) {
-        die(`invalid --level: ${levelInput}. Must be Client, Administrator, or InitialAdmin.`);
-      }
-      const result = password
-        ? await passwordLogin(cfg.sfApiUrl, password, levelInput as 'Client' | 'Administrator')
-        : await passwordlessLogin(cfg.sfApiUrl, levelInput as 'Client' | 'Administrator' | 'InitialAdmin');
-      if (!result.ok) die(`login failed: ${result.error}`);
-      out({
-        ok: true,
-        token: result.token,
-        level: levelInput,
-        hint: 'Add this to your .env as: SF_API_TOKEN=<token>',
-      });
-      return;
-    }
-    case 'server-state': {
-      if (!cfg.sfApiUrl) die('SF_API_URL not set (env or --sf-api-url). Format: https://host:port');
-      if (cfg.sfApiToken) {
-        out(await queryServerState(cfg.sfApiUrl, cfg.sfApiToken));
-      } else {
-        out(await healthCheck(cfg.sfApiUrl));
-      }
-      return;
-    }
     case 'get': {
       const ep = positional[1];
       if (!ep) die('get requires an endpoint name');
