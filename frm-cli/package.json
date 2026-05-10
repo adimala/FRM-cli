@@ -1,0 +1,24 @@
+{
+  "name": "satisfactory-frm-cli",
+  "version": "0.1.0",
+  "description": "CLI for Ficsit Remote Monitoring (FRM) — live telemetry from a running Satisfactory game/server for AI agent analysis",
+  "type": "module",
+  "bin": {
+    "frm": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "frm": "tsx src/cli.ts",
+    "typecheck": "tsc --noEmit",
+    "prepare": "tsc"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}
