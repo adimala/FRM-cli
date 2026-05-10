@@ -12,12 +12,12 @@ export class FrmError extends Error {
 // before the timeout, giving useful early signal.
 const SLOW_CALL_HINT_MS = 5000;
 
-async function request(
+async function request<T = unknown>(
   cfg: Config,
   method: 'GET' | 'POST',
   endpoint: string,
   body?: unknown
-): Promise<unknown> {
+): Promise<T> {
   const ep = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
   const url = `${cfg.url}${ep}`;
   const ctrl = new AbortController();
@@ -69,9 +69,9 @@ async function request(
   if (data && typeof data === 'object' && !Array.isArray(data) && (data as any).error) {
     throw new FrmError((data as any).error, ep, res.status);
   }
-  return data;
+  return data as T;
 }
 
-export const get = (cfg: Config, endpoint: string) => request(cfg, 'GET', endpoint);
-export const post = (cfg: Config, endpoint: string, body: unknown) =>
-  request(cfg, 'POST', endpoint, body);
+export const get = <T = unknown>(cfg: Config, endpoint: string) => request<T>(cfg, 'GET', endpoint);
+export const post = <T = unknown>(cfg: Config, endpoint: string, body: unknown) =>
+  request<T>(cfg, 'POST', endpoint, body);

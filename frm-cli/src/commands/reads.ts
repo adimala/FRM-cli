@@ -1,10 +1,16 @@
 import { get } from '../client.js';
 import type { Config } from '../env.js';
+import { distance3D } from '../coord.js';
+import type {
+  FrmProdStat, FrmBuilding, FrmGenerator, FrmSignal,
+  FrmSplitterMerger, FrmThroughputCounter, FrmArtifact,
+  FrmPowerSlug, FrmResearchTree,
+} from '../frm-types.js';
 
 export const power = (cfg: Config) => get(cfg, '/getPower');
 
 export async function prod(cfg: Config, opts: { starved?: boolean; threshold?: number; item?: string; top?: number }) {
-  const data = (await get(cfg, '/getProdStats')) as any[];
+  const data = await get<FrmProdStat[]>(cfg, '/getProdStats');
   let items = data.map((r) => ({
     name: r.Name,
     className: r.ClassName,
@@ -46,15 +52,15 @@ export interface FactoryBuilding {
   manuSpeed: number;
   powerShards: number;
   somersloops: number;
-  powerConsumed: number;
+  powerConsumed: number | undefined;
   location: { x: number; y: number; z: number };
-  production: any[];
-  ingredients: any[];
-  inputInventory: any[];
-  outputInventory: any[];
+  production: FrmBuilding['production'];
+  ingredients: FrmBuilding['ingredients'];
+  inputInventory: FrmBuilding['InputInventory'];
+  outputInventory: FrmBuilding['OutputInventory'];
 }
 
-export function mapFactoryBuilding(r: any): FactoryBuilding {
+export function mapFactoryBuilding(r: FrmBuilding): FactoryBuilding {
   return {
     id: r.ID,
     name: r.Name,
@@ -78,7 +84,7 @@ export function mapFactoryBuilding(r: any): FactoryBuilding {
 }
 
 export async function fetchFactory(cfg: Config): Promise<FactoryBuilding[]> {
-  const data = (await get(cfg, '/getFactory')) as any[];
+  const data = await get<FrmBuilding[]>(cfg, '/getFactory');
   return (Array.isArray(data) ? data : []).map(mapFactoryBuilding);
 }
 
@@ -99,7 +105,7 @@ export async function factory(cfg: Config, opts: { idle?: boolean; recipe?: stri
 }
 
 export async function generators(cfg: Config, opts: { idle?: boolean }) {
-  const data = (await get(cfg, '/getGenerators')) as any[];
+  const data = await get<FrmGenerator[]>(cfg, '/getGenerators');
   let items = data.map((r) => ({
     id: r.ID,
     name: r.Name,
@@ -130,11 +136,12 @@ export const storage = async (cfg: Config, opts: { item?: string }) => {
   if (!opts.item) return data;
   const q = opts.item.toLowerCase();
   return data
-    .map((r) => ({
-      ...r,
-      Inventory: (r.Inventory ?? []).filter((it: any) => it.Name?.toLowerCase().includes(q) || it.ClassName?.toLowerCase().includes(q)),
-    }))
-    .filter((r) => r.Inventory.length > 0);
+    .filter((r) => {
+      r.Inventory = (r.Inventory ?? []).filter(
+        (it: any) => it.Name?.toLowerCase().includes(q) || it.ClassName?.toLowerCase().includes(q)
+      );
+      return r.Inventory.length > 0;
+    });
 };
 
 export const players = (cfg: Config) => get(cfg, '/getPlayer');
@@ -151,8 +158,8 @@ export async function throughput(
   cfg: Config,
   opts: { lowSat?: number; minConfidence?: number; item?: string; top?: number } = {}
 ) {
-  const data = (await get(cfg, '/getThroughputCounter')) as any[];
-  let items = (Array.isArray(data) ? data : []).map((c: any) => {
+  const data = await get<FrmThroughputCounter[]>(cfg, '/getThroughputCounter');
+  let items = (Array.isArray(data) ? data : []).map((c) => {
     const measured = Number(c.CalculatedAverage ?? 0);
     const max = Number(c.Belt?.ItemsPerMinute ?? 0);
     return {
@@ -187,8 +194,8 @@ export async function artifacts(
   cfg: Config,
   opts: { type?: 'sphere' | 'sloop' | string; top?: number } = {}
 ) {
-  const data = (await get(cfg, '/getArtifacts')) as any[];
-  let items = (Array.isArray(data) ? data : []).map((a: any) => {
+  const data = await get<FrmArtifact[]>(cfg, '/getArtifacts');
+  let items = (Array.isArray(data) ? data : []).map((a) => {
     const name = String(a.Name ?? '');
     const lc = name.toLowerCase();
     const type = lc.includes('mercer') ? 'sphere' : lc.includes('somersloop') ? 'sloop' : 'unknown';
@@ -207,8 +214,8 @@ export async function artifacts(
 
 // Power slugs (Blue / Yellow / Purple → 1 / 2 / 5 power shards).
 export async function slugs(cfg: Config, opts: { color?: string; top?: number } = {}) {
-  const data = (await get(cfg, '/getPowerSlug')) as any[];
-  let items = (Array.isArray(data) ? data : []).map((s: any) => {
+  const data = await get<FrmPowerSlug[]>(cfg, '/getPowerSlug');
+  let items = (Array.isArray(data) ? data : []).map((s) => {
     const name = String(s.Name ?? '');
     const color = name.toLowerCase().includes('blue')
       ? 'blue'
@@ -241,17 +248,17 @@ export async function researchTrees(
   cfg: Config,
   opts: { state?: string; tree?: string; all?: boolean } = {}
 ) {
-  const data = (await get(cfg, '/getResearchTrees')) as any[];
-  let trees = (Array.isArray(data) ? data : []).map((t: any) => ({
+  const data = await get<FrmResearchTree[]>(cfg, '/getResearchTrees');
+  let trees = (Array.isArray(data) ? data : []).map((t) => ({
     name: t.Name,
-    nodes: (t.Nodes ?? []).map((n: any) => ({
+    nodes: (t.Nodes ?? []).map((n) => ({
       id: n.ID,
       name: n.Name,
       category: n.Category,
       state: n.State,
       techTier: n.TechTier,
       timeToComplete: n.TimeToComplete,
-      cost: (n.Cost ?? []).map((c: any) => ({
+      cost: (n.Cost ?? []).map((c) => ({
         name: c.Name,
         className: c.ClassName,
         donated: c.Amount,
@@ -288,8 +295,8 @@ export async function signals(
   cfg: Config,
   opts: { aspect?: string; invalid?: boolean; top?: number } = {}
 ) {
-  const data = (await get(cfg, '/getTrainSignals')) as any[];
-  let items = (Array.isArray(data) ? data : []).map((s: any) => ({
+  const data = await get<FrmSignal[]>(cfg, '/getTrainSignals');
+  let items = (Array.isArray(data) ? data : []).map((s) => ({
     id: s.ID,
     name: s.Name,
     className: s.ClassName,
@@ -319,10 +326,10 @@ export async function splitters(
   opts: { item?: string; type?: string; all?: boolean; near?: string; radius?: number } = {}
 ) {
   const [data, factoryBuildings] = await Promise.all([
-    get(cfg, '/getSplitterMerger') as Promise<any[]>,
+    get<FrmSplitterMerger[]>(cfg, '/getSplitterMerger'),
     opts.near ? fetchFactory(cfg) : Promise.resolve([] as FactoryBuilding[]),
   ]);
-  let items = (Array.isArray(data) ? data : []).map((s: any) => {
+  let items = (Array.isArray(data) ? data : []).map((s) => {
     const isSplitter = !!s.Splitter;
     const isMerger = !!s.PriorityMerger;
     const type = isSplitter ? 'smart-splitter' : isMerger ? 'priority-merger' : 'plain';
@@ -332,13 +339,13 @@ export async function splitters(
       type,
       suspect: type === 'smart-splitter' || type === 'priority-merger',
       location: s.location,
-      rules: isSplitter
+      rules: isSplitter && s.Splitter
         ? {
             left: s.Splitter.Left ?? [],
             center: s.Splitter.Center ?? [],
             right: s.Splitter.Right ?? [],
           }
-        : isMerger
+        : isMerger && s.PriorityMerger
         ? {
             left: s.PriorityMerger.Left,
             center: s.PriorityMerger.Center,
@@ -364,15 +371,13 @@ export async function splitters(
       .map((s, idx) => {
         const loc = s.location;
         if (!loc || typeof loc.x !== 'number') return null;
-        const dx = loc.x - t.x;
-        const dy = loc.y - t.y;
-        const dz = (loc.z ?? 0) - (t.z ?? 0);
-        const distCm = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        const distCm = distance3D(loc, t);
         return { idx, distCm };
       })
       .filter((x): x is { idx: number; distCm: number } => x !== null && x.distCm <= radius)
       .sort((a, b) => a.distCm - b.distCm)
       .map(({ idx, distCm }) => ({ ...items[idx], distanceM: +(distCm / 100).toFixed(1) }));
+
     // For --near mode we always include plain splitters (the user is asking "what's
     // near this machine") regardless of --all. Item/type filters still apply.
     let result = nearReport as any[];

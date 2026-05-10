@@ -1,44 +1,15 @@
 import { get } from '../client.js';
 import type { Config } from '../env.js';
+import { distance2D } from '../coord.js';
+import type { FrmTrain, FrmSignal } from '../frm-types.js';
 
 // `frm trains-health` — composite report. Identifies trains in a problem state
 // (derailed, pending-derail, idle, path-error, self-driving error) and correlates
 // each with nearby signals so the AI can pinpoint a likely cause without a graph walk.
 
-interface TrainRow {
-  ID: string;
-  Name: string;
-  Status: string;
-  Derailed: boolean;
-  PendingDerail: boolean;
-  SelfDriving: string;
-  Docking: string;
-  Path: string;
-  ForwardSpeed: number;
-  ThrottlePercent: number;
-  TrainStation: string;
-  TimeTable?: { StationName: string }[];
-  TimeTableIndex?: number;
-  location: { x: number; y: number; z: number };
-}
-
-interface SignalRow {
-  ID: string;
-  Name: string;
-  Aspect: string;
-  BlockValid: string;
-  location: { x: number; y: number; z: number };
-}
-
 const NEAR_SIGNAL_RADIUS_CM = 50_000; // 500 m
 
-function distance2D(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  const dx = a.x - b.x;
-  const dy = a.y - b.y;
-  return Math.sqrt(dx * dx + dy * dy);
-}
-
-function trainIssues(t: TrainRow): string[] {
+function trainIssues(t: FrmTrain): string[] {
   const issues: string[] = [];
   if (t.Derailed) issues.push('derailed');
   if (t.PendingDerail) issues.push('pending-derail');
@@ -50,8 +21,8 @@ function trainIssues(t: TrainRow): string[] {
 
 export async function trainsHealth(cfg: Config) {
   const [trainsData, signalsData] = await Promise.all([
-    get(cfg, '/getTrains') as Promise<TrainRow[]>,
-    get(cfg, '/getTrainSignals').catch(() => [] as SignalRow[]) as Promise<SignalRow[]>,
+    get<FrmTrain[]>(cfg, '/getTrains'),
+    get<FrmSignal[]>(cfg, '/getTrainSignals').catch(() => [] as FrmSignal[]),
   ]);
 
   const trains = (Array.isArray(trainsData) ? trainsData : []).map((t) => ({
