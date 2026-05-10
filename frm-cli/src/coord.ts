@@ -124,10 +124,7 @@ export function inside(p: Point, box: BBox2): boolean {
   return true;
 }
 
-// ---------- agglomerative clustering ----------
-// Greedy single-link: for each point, attach to first cluster whose centroid is
-// within `radius`; otherwise start a new cluster. Centroid updates on attach.
-// Order-dependent (good enough for "give me a quick spatial summary").
+// ---------- clustering ----------
 
 export interface Cluster {
   center: Point;
@@ -135,6 +132,88 @@ export interface Cluster {
   members: Located[];
   bbox: ReturnType<typeof bbox>;
 }
+
+// DBSCAN: density-based clustering. Returns stable, shape-agnostic clusters.
+// Noise points (isolated buildings with no dense neighborhood) are returned
+// separately rather than forced into the nearest cluster.
+//
+// epsilon  — neighbourhood radius (same units as coordinates, e.g. UE cm)
+// minPoints — min neighbours within epsilon for a point to be a core point
+//             (2 = any pair clusters together; use post-filter for min zone size)
+export function clusterDBSCAN(
+  items: Located[],
+  epsilon: number,
+  minPoints = 2,
+  use3D = false,
+): { clusters: Cluster[]; noise: Located[] } {
+  if (items.length === 0) return { clusters: [], noise: [] };
+
+  const dist = use3D ? distance3D : distance2D;
+  const n = items.length;
+
+  // -1 = unvisited, -2 = noise, >=0 = cluster label
+  const labels = new Array<number>(n).fill(-1);
+  let nextLabel = 0;
+
+  function neighbors(idx: number): number[] {
+    const out: number[] = [];
+    const p = items[idx];
+    for (let i = 0; i < n; i++) {
+      if (dist(p, items[i]) <= epsilon) out.push(i);
+    }
+    return out;
+  }
+
+  for (let i = 0; i < n; i++) {
+    if (labels[i] !== -1) continue;
+
+    const seeds = neighbors(i);
+    if (seeds.length < minPoints) {
+      labels[i] = -2; // noise until reachable from a core point
+      continue;
+    }
+
+    const label = nextLabel++;
+    labels[i] = label;
+
+    // BFS expansion — Set handles deduplication; JS for..of sees elements
+    // added during iteration, which is the correct DBSCAN behaviour.
+    const queue = new Set(seeds.filter((j) => j !== i));
+    for (const j of queue) {
+      if (labels[j] === -2) labels[j] = label; // noise → border point
+      if (labels[j] !== -1) continue;           // already claimed
+      labels[j] = label;
+      const jSeeds = neighbors(j);
+      if (jSeeds.length >= minPoints) {
+        for (const k of jSeeds) {
+          if (labels[k] === -1 || labels[k] === -2) queue.add(k);
+        }
+      }
+    }
+  }
+
+  // Group by label
+  const groups = new Map<number, Located[]>();
+  const noise: Located[] = [];
+  for (let i = 0; i < n; i++) {
+    if (labels[i] === -2) { noise.push(items[i]); continue; }
+    const g = groups.get(labels[i]);
+    if (g) g.push(items[i]);
+    else groups.set(labels[i], [items[i]]);
+  }
+
+  const clusters: Cluster[] = [...groups.values()].map((members) => {
+    const cx = members.reduce((s, m) => s + m.x, 0) / members.length;
+    const cy = members.reduce((s, m) => s + m.y, 0) / members.length;
+    const cz = members.reduce((s, m) => s + (m.z ?? 0), 0) / members.length;
+    return { center: { x: cx, y: cy, z: cz }, count: members.length, members, bbox: bbox(members) };
+  });
+
+  return { clusters, noise };
+}
+
+// Greedy single-link agglomerative clustering (kept for `frm coord cluster` CLI).
+// Order-dependent; use clusterDBSCAN for factory-map zone building.
 
 export function cluster(items: Located[], radius: number, use3D = false): Cluster[] {
   const dist = use3D ? distance3D : distance2D;
