@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(frm *)"
+    ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "pwsh -NoProfile -File C:/Users/Anthony/.claude/satisfactory-statusline.ps1",
+    "refreshInterval": 30000
+  }
+}
