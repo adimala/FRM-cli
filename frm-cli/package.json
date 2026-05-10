@@ -22,6 +22,7 @@
     "typescript": "^5.7.0"
   },
   "dependencies": {
+    "commander": "^14.0.3",
     "glpk.js": "^4.0.2"
   }
 }

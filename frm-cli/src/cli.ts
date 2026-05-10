@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { Command } from 'commander';
 import { getConfig } from './env.js';
 import * as reads from './commands/reads.js';
 import { status } from './commands/status.js';
@@ -11,205 +12,12 @@ import { inputCheck } from './commands/inputCheck.js';
 import { outputCheck } from './commands/outputCheck.js';
 import { trainsHealth } from './commands/trainsHealth.js';
 import { dispatch as hypertubeDispatch } from './commands/hypertube.js';
-import { serve } from './commands/serve.js';
 import { baselineAllPlayers } from './commands/sessionDiff.js';
 import { beltGraph } from './commands/beltGraph.js';
 import { buildRecipeDb, formatRecipeDb } from './commands/recipeDb.js';
 import { solvePlan } from './commands/plan.js';
 import { get, post, FrmError } from './client.js';
 import { healthCheck, queryServerState, passwordlessLogin, passwordLogin } from './serverState.js';
-
-const HELP = `
-Usage: frm <command> [options]
-
-Read commands (output JSON to stdout for piping into jq / ConvertFrom-Json):
-  power                            Per-circuit power state
-  prod [--starved] [--threshold N] Production stats
-       [--item NAME] [--top N]     --starved filters ConsPercent < threshold (default 90)
-  factory [--idle] [--recipe R]    Production buildings (assemblers, smelters, etc.)
-          [--class C]              --idle = configured but not producing
-  generators [--idle]              Power generators
-  trains                           Trains, payloads, status
-  signals [--invalid] [--top N]    Railroad signals with Aspect + BlockValid.
-          [--aspect VAL]           --invalid filters BlockValid != RBV_Valid.
-  trains-health                    Composite: trains with issues correlated with
-                                   nearby signals (likely culprits).
-  storage [--item NAME]            Storage container inventories
-  throughput [--low-sat N]         Conveyor belt monitors. Saturation = measured/rated.
-             [--min-confidence N]  --low-sat 0.7 = belts under 70%% utilized.
-             [--item NAME] [--top N]
-  splitters [--item NAME] [--all]  Smart splitters + priority mergers with their rules.
-            [--type smart-splitter|priority-merger]
-            [--near BUILDING_ID]   --all also includes plain mergers (no rules).
-            [--radius CM]          --near filters to splitters/mergers within radius
-                                   (default 1500 cm = 15m) of a target building. In
-                                   --near mode, plain splitters are included; smart
-                                   and priority-merger types are tagged suspect.
-  players                          All players (online + offline)
-  resources                        Resource nodes (purity, exploited)
-  artifacts [--type sphere|sloop]  Mercer Spheres + Somersloops in the world.
-            [--top N]
-  slugs [--color blue|yellow|      Power slugs (1/2/5 shards).
-        purple] [--top N]
-  research-trees [--state STATE]   MAM tree nodes. Default hides Purchased + Hidden.
-                 [--tree NAME]     Use --all to include both.
-                 [--all]
-  recipes                          Recipe DB
-  recipe-db [--unlocked-only]      Normalized manufacturing recipe DB with unlock state.
-            [--item NAME]          --unlocked-only hides recipes from unpurchased milestones/alts.
-                                   --item filters to recipes producing a matching item.
-  plan --target ITEM --rate N      Production plan: recipe tree + machine counts for N/min of ITEM.
-       [--unlocked-only]           Uses LP to minimize weighted raw-resource consumption.
-       [--weights key:val,...]     --unlocked-only restricts to purchased recipes.
-                                   --weights overrides per-item resource weights (e.g. Desc_OreIron_C:2).
-  schematics                       Schematics / tier progression
-  mods                             Installed mod list
-  status                           Aggregate snapshot (power + prod + machines + alerts)
-  factory-map [--radius N]         Cluster all producing buildings into named factory zones.
-              [--auto] [--min N]   --auto picks radius from data; --min sets min cluster size (default 2).
-              [--no-cache]         Caches result to .frm-cache/factory-map.json for factory-zone.
-  belt-graph [--pipes]             Stitch belt (or pipe) segments into connected chains.
-             [--snap N]            Belt-to-belt snap radius in cm (default 10).
-             [--junction-snap N]   Belt-to-splitter/merger snap radius in cm (default 300).
-             [--building-snap N]   Belt-to-building snap radius in cm (default 600).
-             [--dangling]          Use --pipes for getPipes instead of getBelts.
-             [--stats]             Belt mode also fetches getLifts, getSplitterMerger,
-                                   and getFactory to annotate chain endpoints.
-                                   --dangling shows only chains with unconnected ends.
-                                   --stats returns summary rows instead of full segment
-                                   lists. Check avgSegmentsPerChain: >> 1 = FRM returns
-                                   individual pieces; ≈ 1 = FRM returns full runs.
-  bottlenecks [--threshold N]      Classify each starved item as producer-starved,
-              [--top N]            producer-capped, or distribution-issue. Surfaces
-                                   saturated belts globally. Headline diagnostic.
-  input-check [--recipe NAME]      Per-machine input diagnostic. Diffs recipe
-              [--id BUILDING_ID]   ingredients vs actual inputInventory; flags
-              [--threshold N]      missing/empty/low/full slots. Sorted by
-                                   productivity ascending. Default threshold 99
-                                   skips machines at full efficiency. Use this
-                                   first when productivity is 0% — missing slots
-                                   indicate splitter/belt misconnections.
-  output-check [--recipe NAME]     Per-machine output diagnostic. Flags machines
-               [--id BUILDING_ID]  with full or near-full output buffers,
-               [--liquid-only]     especially liquid clogs (refineries halt when
-               [--threshold N]     output pipes can't drain). --liquid-only filters
-                                   to machines with at least one liquid output.
-  factory-zone <id|label>          On-demand live throughput / power / starved-recipe report
-                                   for a cluster from the cached map.
-  factory-zones                    List clusters from the cache (id + label + size).
-  endpoints                        Probe known FRM endpoints, report which respond
-  login [--password P]             Generate a Satisfactory dedicated server API token.
-        [--level Client|            Default level=Client. Uses PasswordlessLogin if no
-        Administrator|InitialAdmin] password given, else PasswordLogin. Outputs the
-                                   token; copy it to SF_API_TOKEN in your .env.
-                                   Requires SF_API_URL.
-  server-state                     Probe the Satisfactory dedicated server's HTTPS
-                                   API (HealthCheck, or QueryServerState if a token
-                                   is set). Useful when FRM endpoints hang — server
-                                   pauses when no players are online, and FRM stops
-                                   responding in that state.
-                                   Requires SF_API_URL=https://host:port (game port).
-                                   Optional SF_API_TOKEN for richer info.
-  get <endpoint>                   Raw passthrough, e.g. \`frm get getCrateInv\`
-  session-baseline                 Capture a login snapshot for every known player right now.
-                                   Run this once before starting \`frm serve\` so all players
-                                   get a summary on their next login.
-  serve [--port N] [--model M]     Start webhook receiver (default port 7070).
-                                   FRM posts to this; Claude handles each event.
-                                   Default model: haiku.
-
-Write commands:
-  ping <x> <y> <z>                 Drop a world ping at coordinates
-  ping-heading --heading DEG       Ping a point in a heading direction from a
-               [--distance M]      player so the compass shows the heading.
-               [--from me|<name>]  Compass: 0°=N, 90°=E, 180°=S, 270°=W.
-                                   Defaults: distance 100m, from=me.
-  chat <message>                   Send a chat message
-  post <endpoint> <json>           Raw POST passthrough
-
-Coord tooling (math + landmark lookup; reads stdin JSON for nearest/bbox):
-  coord distance <x1> <y1> <x2> <y2> [<z1> <z2>] [--3d]
-  coord nearest [<x> <y> [z]] [--from <player|me>] [--top N] [--3d]
-                                   Reads JSON from stdin, ranks by distance
-  coord bbox                       Bounding box of stdin JSON points
-  coord nearest-landmark [<x> <y> [z]] [--from me] [--top N]
-  coord cluster --radius N [--3d]  Group stdin points into spatial clusters
-  coord inside <x> <y> [z] --bbox minX,minY,maxX,maxY[,minZ,maxZ]
-  coord to-map <x> <y> [z]         Convert UE centimeters to meters (in-game map units)
-
-Hypertube cannon planner / calculator:
-  hypertube distance --entrances N [--angle DEG]
-                                   Distance for N entrances at given launch angle (default 45°).
-  hypertube entrances --distance M [--angle DEG]
-                                   Minimum entrances to reach M meters at angle.
-  hypertube velocity --entrances N
-                                   Launch velocity in m/s and km/h.
-  hypertube angle --entrances N --distance M
-                                   Required launch angle (low + high arc) for given N + distance.
-  hypertube plan <from> <to>       Approximate entrances + launch angle + heading for
-            [--max-entrances 17]   a hypertube cannon between two refs. Pings launch
-            [--snap-angle 5]       and predicted landing (no per-entrance pings).
-            [--snap-heading 10]    <from>/<to> = "me", player name, factory-zone
-            [--no-ping] [--g 5.88] id/label, or "x,y[,z]" coords.
-  coord from-map <x> <y> [z]       Convert meters to UE centimeters
-  coord me                         Default-player coordinates
-  coord player <name>              Named-player coordinates
-
-Global flags:
-  --url <url>          Override FRM_URL
-  --token <tok>        Override FRM_AUTH_TOKEN
-  --timeout <ms>       Request timeout (default 15000)
-  --sf-api-url <url>   Override SF_API_URL (e.g. https://216.158.233.130:27083)
-  --sf-api-token <tok> Override SF_API_TOKEN (Bearer JWT for QueryServerState)
-`.trim();
-
-interface Flags {
-  [key: string]: string | boolean | undefined;
-}
-
-// Flags that take a value (--flag <value>). Any flag NOT in this set is treated as
-// boolean, preventing the parser from greedily eating a positional arg as a flag value
-// (e.g. `frm chat --something hi` would previously eat "hi" as --something's value).
-const VALUE_FLAGS = new Set([
-  'url', 'token', 'timeout', 'sf-api-url', 'sf-api-token',
-  'threshold', 'item', 'top', 'recipe', 'class', 'color', 'type', 'aspect',
-  'low-sat', 'min-confidence', 'near', 'radius', 'min', 'port-pad',
-  'snap', 'junction-snap', 'building-snap', 'model', 'port',
-  'password', 'level', 'target', 'rate', 'weights',
-  'heading', 'distance', 'from', 'max-entrances', 'snap-angle', 'snap-heading', 'g',
-  'id',
-]);
-
-function parseArgs(argv: string[]): { positional: string[]; flags: Flags } {
-  const positional: string[] = [];
-  const flags: Flags = {};
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a.startsWith('--')) {
-      const key = a.slice(2);
-      if (VALUE_FLAGS.has(key)) {
-        const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith('--')) {
-          flags[key] = next;
-          i++;
-        } else {
-          flags[key] = true;
-        }
-      } else {
-        flags[key] = true;
-      }
-    } else {
-      positional.push(a);
-    }
-  }
-  return { positional, flags };
-}
-
-function num(v: unknown, fallback?: number): number | undefined {
-  if (v === undefined || v === true || v === false) return fallback;
-  const n = parseFloat(String(v));
-  return Number.isFinite(n) ? n : fallback;
-}
 
 function out(data: unknown): void {
   process.stdout.write(JSON.stringify(data, null, 2) + '\n');
@@ -220,306 +28,526 @@ function die(msg: string, code = 1): never {
   process.exit(code);
 }
 
-async function main() {
-  const argv = process.argv.slice(2);
-  if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h') {
-    console.log(HELP);
-    return;
-  }
-  const { positional, flags } = parseArgs(argv);
-  const command = positional[0];
-
-  // SF-only commands: require SF_API_URL but NOT FRM_URL/FRM_AUTH_TOKEN.
-  // Handle these before calling getConfig() so fresh installs can run `frm login`
-  // without FRM credentials configured yet.
-  const sfApiUrl = typeof flags['sf-api-url'] === 'string' ? flags['sf-api-url'] : process.env.SF_API_URL;
-  const sfApiToken = typeof flags['sf-api-token'] === 'string' ? flags['sf-api-token'] : process.env.SF_API_TOKEN;
-
-  if (command === 'login') {
-    if (!sfApiUrl) die('SF_API_URL not set (env or --sf-api-url). Format: https://host:port');
-    const password = typeof flags.password === 'string' ? flags.password : undefined;
-    const levelInput = typeof flags.level === 'string' ? flags.level : 'Client';
-    if (!['Client', 'Administrator', 'InitialAdmin'].includes(levelInput)) {
-      die(`invalid --level: ${levelInput}. Must be Client, Administrator, or InitialAdmin.`);
-    }
-    const result = password
-      ? await passwordLogin(sfApiUrl, password, levelInput as 'Client' | 'Administrator')
-      : await passwordlessLogin(sfApiUrl, levelInput as 'Client' | 'Administrator' | 'InitialAdmin');
-    if (!result.ok) die(`login failed: ${result.error}`);
-    out({
-      ok: true,
-      token: result.token,
-      level: levelInput,
-      hint: 'Add this to your .env as: SF_API_TOKEN=<token>',
-    });
-    return;
-  }
-
-  if (command === 'server-state') {
-    if (!sfApiUrl) die('SF_API_URL not set (env or --sf-api-url). Format: https://host:port');
-    if (sfApiToken) {
-      out(await queryServerState(sfApiUrl, sfApiToken));
-    } else {
-      out(await healthCheck(sfApiUrl));
-    }
-    return;
-  }
-
-  const cfg = getConfig({
-    url: typeof flags.url === 'string' ? flags.url : undefined,
-    token: typeof flags.token === 'string' ? flags.token : undefined,
-    timeoutMs: num(flags.timeout, undefined),
-    sfApiUrl,
-    sfApiToken,
-  });
-
-  switch (command) {
-    case 'power': out(await reads.power(cfg)); return;
-    case 'power-usage': out(await reads.powerUsage(cfg)); return;
-    case 'prod':
-      out(await reads.prod(cfg, {
-        starved: flags.starved === true,
-        threshold: num(flags.threshold, 90),
-        item: typeof flags.item === 'string' ? flags.item : undefined,
-        top: num(flags.top),
-      }));
-      return;
-    case 'factory':
-      out(await reads.factory(cfg, {
-        idle: flags.idle === true,
-        recipe: typeof flags.recipe === 'string' ? flags.recipe : undefined,
-        class: typeof flags.class === 'string' ? flags.class : undefined,
-      }));
-      return;
-    case 'generators':
-      out(await reads.generators(cfg, { idle: flags.idle === true }));
-      return;
-    case 'trains': out(await reads.trains(cfg)); return;
-    case 'signals':
-      out(await reads.signals(cfg, {
-        aspect: typeof flags.aspect === 'string' ? flags.aspect : undefined,
-        invalid: flags.invalid === true,
-        top: num(flags.top),
-      }));
-      return;
-    case 'trains-health': out(await trainsHealth(cfg)); return;
-    case 'storage':
-      out(await reads.storage(cfg, { item: typeof flags.item === 'string' ? flags.item : undefined }));
-      return;
-    case 'throughput':
-      out(await reads.throughput(cfg, {
-        lowSat: num(flags['low-sat']),
-        minConfidence: num(flags['min-confidence']),
-        item: typeof flags.item === 'string' ? flags.item : undefined,
-        top: num(flags.top),
-      }));
-      return;
-    case 'splitters':
-      out(await reads.splitters(cfg, {
-        item: typeof flags.item === 'string' ? flags.item : undefined,
-        type: typeof flags.type === 'string' ? flags.type : undefined,
-        all: flags.all === true,
-        near: typeof flags.near === 'string' ? flags.near : undefined,
-        radius: num(flags.radius),
-      }));
-      return;
-    case 'input-check':
-      out(await inputCheck(cfg, {
-        recipe: typeof flags.recipe === 'string' ? flags.recipe : undefined,
-        id: typeof flags.id === 'string' ? flags.id : undefined,
-        threshold: num(flags.threshold),
-      }));
-      return;
-    case 'output-check':
-      out(await outputCheck(cfg, {
-        recipe: typeof flags.recipe === 'string' ? flags.recipe : undefined,
-        id: typeof flags.id === 'string' ? flags.id : undefined,
-        liquidOnly: flags['liquid-only'] === true,
-        threshold: num(flags.threshold),
-      }));
-      return;
-    case 'players': out(await reads.players(cfg)); return;
-    case 'resources': out(await reads.resources(cfg)); return;
-    case 'artifacts':
-      out(await reads.artifacts(cfg, {
-        type: typeof flags.type === 'string' ? flags.type : undefined,
-        top: num(flags.top),
-      }));
-      return;
-    case 'slugs':
-      out(await reads.slugs(cfg, {
-        color: typeof flags.color === 'string' ? flags.color : undefined,
-        top: num(flags.top),
-      }));
-      return;
-    case 'research-trees':
-      out(await reads.researchTrees(cfg, {
-        state: typeof flags.state === 'string' ? flags.state : undefined,
-        tree: typeof flags.tree === 'string' ? flags.tree : undefined,
-        all: flags.all === true,
-      }));
-      return;
-    case 'recipes': out(await reads.recipes(cfg)); return;
-    case 'recipe-db': {
-      const db = await buildRecipeDb(cfg);
-      out(formatRecipeDb(db, {
-        unlockedOnly: flags['unlocked-only'] === true,
-        item: typeof flags.item === 'string' ? flags.item : undefined,
-      }));
-      return;
-    }
-    case 'plan': {
-      const target = typeof flags.target === 'string' ? flags.target : undefined;
-      const rate = num(flags.rate);
-      if (!target) die('plan requires --target <item-name-or-className>');
-      if (!rate || rate <= 0) die('plan requires --rate <N> (items per minute)');
-      const weightsRaw = typeof flags.weights === 'string' ? flags.weights : undefined;
-      const resourceWeights: Record<string, number> = {};
-      if (weightsRaw) {
-        for (const pair of weightsRaw.split(',')) {
-          const [k, v] = pair.split(':');
-          const w = parseFloat(v ?? '');
-          if (k && Number.isFinite(w)) resourceWeights[k.trim()] = w;
-        }
-      }
-      // Resolve target className: try exact match, then case-insensitive name search
-      const db = await buildRecipeDb(cfg);
-      let targetClassName = target;
-      if (!target.startsWith('Desc_')) {
-        const q = target.toLowerCase();
-        for (const [cn, name] of db.itemNames) {
-          if (name.toLowerCase().includes(q)) { targetClassName = cn; break; }
-        }
-      }
-      out(await solvePlan(cfg, {
-        targetClassName,
-        targetRate: rate,
-        unlockedOnly: flags['unlocked-only'] !== false,
-        resourceWeights,
-      }));
-      return;
-    }
-    case 'schematics': out(await reads.schematics(cfg)); return;
-    case 'mods': out(await reads.mods(cfg)); return;
-    case 'status': out(await status(cfg)); return;
-    case 'endpoints': out(await reads.endpoints(cfg)); return;
-    case 'get': {
-      const ep = positional[1];
-      if (!ep) die('get requires an endpoint name');
-      out(await get(cfg, ep));
-      return;
-    }
-    case 'ping': {
-      const x = num(positional[1]);
-      const y = num(positional[2]);
-      const z = num(positional[3]);
-      if (x === undefined || y === undefined || z === undefined) die('ping requires <x> <y> <z>');
-      const result = await ping(cfg, x, y, z);
-      out({ ok: true, action: 'ping', x, y, z, response: result });
-      return;
-    }
-    case 'ping-heading': {
-      const heading = num(flags.heading);
-      if (heading === undefined) die('ping-heading requires --heading DEG (0=north/+X, 90=east/+Y)');
-      const distance = num(flags.distance, 100)!;
-      const from = typeof flags.from === 'string' ? flags.from : 'me';
-      out(await pingHeading(cfg, { from, heading, distanceM: distance }));
-      return;
-    }
-    case 'chat': {
-      const msg = positional.slice(1).join(' ');
-      if (!msg) die('chat requires a message');
-      const result = await chat(cfg, msg);
-      out({ ok: true, action: 'chat', message: msg, response: result });
-      return;
-    }
-    case 'factory-map': {
-      const radius = num(flags.radius);
-      const auto = flags.auto === true || radius === undefined;
-      const minSize = num(flags.min, 2);
-      const portPad = num(flags['port-pad']);
-      const map = await buildFactoryMap(cfg, { radius, auto, minSize, portPaddingCm: portPad });
-      let cache: string | null = null;
-      if (flags['no-cache'] !== true) cache = writeCache(map);
-      out({ ...map, cachedTo: cache });
-      return;
-    }
-    case 'belt-graph':
-      out(await beltGraph(cfg, {
-        pipes: flags.pipes === true,
-        snapRadiusCm: num(flags.snap, 10),
-        junctionSnapCm: num(flags['junction-snap'], 300),
-        buildingSnapCm: num(flags['building-snap'], 600),
-        danglingOnly: flags.dangling === true,
-        stats: flags.stats === true,
-      }));
-      return;
-    case 'bottlenecks':
-      out(await bottlenecks(cfg, {
-        threshold: num(flags.threshold, 90),
-        top: num(flags.top),
-      }));
-      return;
-    case 'factory-zone': {
-      const target = positional[1];
-      if (!target) die('factory-zone requires <id|label>');
-      out(await factoryZone(cfg, target));
-      return;
-    }
-    case 'factory-zones': {
-      const map = readCache();
-      if (!map) die(`no cache at ${cachePath()}. Run \`frm factory-map\` first.`);
-      out({
-        cachePath: cachePath(),
-        generatedAt: map.generatedAt,
-        radius: map.radius,
-        clusters: map.clusters.map((c) => ({
-          id: c.id,
-          label: c.label,
-          buildings: c.memberIds.length,
-          power: c.power,
-          nearestLandmark: c.nearestLandmark,
-        })),
-      });
-      return;
-    }
-    case 'session-baseline': {
-      const written = await baselineAllPlayers(cfg);
-      out({ baselined: written });
-      return;
-    }
-    case 'serve': {
-      await serve(cfg, {
-        port: num(flags.port),
-        model: typeof flags.model === 'string' ? flags.model : undefined,
-      });
-      return;
-    }
-    case 'coord': {
-      out(await coordDispatch(cfg, positional.slice(1), flags));
-      return;
-    }
-    case 'hypertube': {
-      out(await hypertubeDispatch(cfg, positional.slice(1), flags));
-      return;
-    }
-    case 'post': {
-      const ep = positional[1];
-      const body = positional[2];
-      if (!ep) die('post requires <endpoint> <json>');
-      let parsed: unknown = {};
-      if (body) {
-        try { parsed = JSON.parse(body); } catch { die(`invalid JSON body: ${body}`); }
-      }
-      out(await post(cfg, ep, parsed));
-      return;
-    }
-    default:
-      die(`unknown command: ${command}. Run: frm --help`);
-  }
+function num(v: string | undefined, fallback?: number): number | undefined {
+  if (v === undefined) return fallback;
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? n : fallback;
 }
 
-main().catch((err) => {
+const program = new Command('frm')
+  .description('FRM CLI — live Satisfactory telemetry. All commands output JSON to stdout.')
+  .option('--url <url>', 'Override FRM_URL')
+  .option('--token <tok>', 'Override FRM_AUTH_TOKEN')
+  .option('--timeout <ms>', 'Request timeout ms (default 15000)')
+  .option('--sf-api-url <url>', 'Override SF_API_URL (e.g. https://host:port)')
+  .option('--sf-api-token <tok>', 'Override SF_API_TOKEN (Bearer JWT for QueryServerState)');
+
+if (process.argv.slice(2).length === 0) {
+  // Print help synchronously before commander parses; no async needed.
+  // (commander's parseAsync would also handle -h/--help automatically)
+  process.argv.push('--help');
+}
+
+function cfg() {
+  const g = program.opts();
+  return getConfig({
+    url: typeof g.url === 'string' ? g.url : undefined,
+    token: typeof g.token === 'string' ? g.token : undefined,
+    timeoutMs: typeof g.timeout === 'string' ? parseFloat(g.timeout) : undefined,
+    sfApiUrl: typeof g.sfApiUrl === 'string' ? g.sfApiUrl : process.env.SF_API_URL,
+    sfApiToken: typeof g.sfApiToken === 'string' ? g.sfApiToken : process.env.SF_API_TOKEN,
+  });
+}
+
+// ---- Read commands ----
+
+program.command('power')
+  .description('Per-circuit power state')
+  .action(async () => out(await reads.power(cfg())));
+
+program.command('power-usage')
+  .description('Power usage breakdown')
+  .action(async () => out(await reads.powerUsage(cfg())));
+
+program.command('prod')
+  .description('Production stats. --starved filters ConsPercent < threshold (default 90)')
+  .option('--starved', 'Filter items running below threshold')
+  .option('--threshold <n>', 'Starved threshold % (default 90)')
+  .option('--item <name>', 'Filter by item name')
+  .option('--top <n>', 'Limit results')
+  .action(async (opts) => {
+    out(await reads.prod(cfg(), {
+      starved: opts.starved === true,
+      threshold: num(opts.threshold, 90),
+      item: opts.item as string | undefined,
+      top: num(opts.top),
+    }));
+  });
+
+program.command('factory')
+  .description('Production buildings (assemblers, smelters, etc.). --idle = configured but not producing')
+  .option('--idle', 'Show only idle machines')
+  .option('--recipe <name>', 'Filter by recipe name')
+  .option('--class <name>', 'Filter by class name')
+  .action(async (opts) => {
+    out(await reads.factory(cfg(), {
+      idle: opts.idle === true,
+      recipe: opts.recipe as string | undefined,
+      class: opts.class as string | undefined,
+    }));
+  });
+
+program.command('generators')
+  .description('Power generators')
+  .option('--idle', 'Show only idle generators')
+  .action(async (opts) => {
+    out(await reads.generators(cfg(), { idle: opts.idle === true }));
+  });
+
+program.command('trains')
+  .description('Trains, payloads, status')
+  .action(async () => out(await reads.trains(cfg())));
+
+program.command('signals')
+  .description('Railroad signals with Aspect + BlockValid. --invalid filters BlockValid != RBV_Valid')
+  .option('--invalid', 'Show only invalid signals')
+  .option('--aspect <val>', 'Filter by aspect value')
+  .option('--top <n>', 'Limit results')
+  .action(async (opts) => {
+    out(await reads.signals(cfg(), {
+      aspect: opts.aspect as string | undefined,
+      invalid: opts.invalid === true,
+      top: num(opts.top),
+    }));
+  });
+
+program.command('trains-health')
+  .description('Trains with issues correlated with nearby signals (likely culprits)')
+  .action(async () => out(await trainsHealth(cfg())));
+
+program.command('storage')
+  .description('Storage container inventories')
+  .option('--item <name>', 'Filter by item name')
+  .action(async (opts) => {
+    out(await reads.storage(cfg(), { item: opts.item as string | undefined }));
+  });
+
+program.command('throughput')
+  .description('Conveyor belt monitors. Saturation = measured/rated. --low-sat 0.7 = belts under 70% utilized')
+  .option('--low-sat <n>', 'Show belts below this saturation (e.g. 0.7)')
+  .option('--min-confidence <n>', 'Minimum confidence threshold')
+  .option('--item <name>', 'Filter by item name')
+  .option('--top <n>', 'Limit results')
+  .action(async (opts) => {
+    out(await reads.throughput(cfg(), {
+      lowSat: num(opts.lowSat),
+      minConfidence: num(opts.minConfidence),
+      item: opts.item as string | undefined,
+      top: num(opts.top),
+    }));
+  });
+
+program.command('splitters')
+  .description('Smart splitters + priority mergers with rules. --all includes plain mergers')
+  .option('--item <name>', 'Filter by item name')
+  .option('--type <type>', 'Filter by type: smart-splitter | priority-merger')
+  .option('--all', 'Also include plain mergers (no rules)')
+  .option('--near <building-id>', 'Filter to splitters/mergers within radius of building')
+  .option('--radius <cm>', 'Search radius in cm when using --near (default 1500)')
+  .action(async (opts) => {
+    out(await reads.splitters(cfg(), {
+      item: opts.item as string | undefined,
+      type: opts.type as string | undefined,
+      all: opts.all === true,
+      near: opts.near as string | undefined,
+      radius: num(opts.radius),
+    }));
+  });
+
+program.command('input-check')
+  .description('Per-machine input diagnostic. Diffs recipe ingredients vs actual inputInventory; flags missing/empty/low/full slots')
+  .option('--recipe <name>', 'Filter by recipe name')
+  .option('--id <building-id>', 'Filter to specific building')
+  .option('--threshold <n>', 'Productivity threshold % — skip machines at or above (default 99)')
+  .action(async (opts) => {
+    out(await inputCheck(cfg(), {
+      recipe: opts.recipe as string | undefined,
+      id: opts.id as string | undefined,
+      threshold: num(opts.threshold),
+    }));
+  });
+
+program.command('output-check')
+  .description('Per-machine output diagnostic. Flags machines with full/near-full output buffers')
+  .option('--recipe <name>', 'Filter by recipe name')
+  .option('--id <building-id>', 'Filter to specific building')
+  .option('--liquid-only', 'Show only machines with at least one liquid output')
+  .option('--threshold <n>', 'Buffer fullness threshold')
+  .action(async (opts) => {
+    out(await outputCheck(cfg(), {
+      recipe: opts.recipe as string | undefined,
+      id: opts.id as string | undefined,
+      liquidOnly: opts.liquidOnly === true,
+      threshold: num(opts.threshold),
+    }));
+  });
+
+program.command('players')
+  .description('All players (online + offline)')
+  .action(async () => out(await reads.players(cfg())));
+
+program.command('resources')
+  .description('Resource nodes (purity, exploited)')
+  .action(async () => out(await reads.resources(cfg())));
+
+program.command('artifacts')
+  .description('Mercer Spheres + Somersloops in the world')
+  .option('--type <type>', 'Filter by type: sphere | sloop')
+  .option('--top <n>', 'Limit results')
+  .action(async (opts) => {
+    out(await reads.artifacts(cfg(), {
+      type: opts.type as string | undefined,
+      top: num(opts.top),
+    }));
+  });
+
+program.command('slugs')
+  .description('Power slugs (1/2/5 shards)')
+  .option('--color <color>', 'Filter by color: blue | yellow | purple')
+  .option('--top <n>', 'Limit results')
+  .action(async (opts) => {
+    out(await reads.slugs(cfg(), {
+      color: opts.color as string | undefined,
+      top: num(opts.top),
+    }));
+  });
+
+program.command('research-trees')
+  .description('MAM tree nodes. Default hides Purchased + Hidden. Use --all to include both')
+  .option('--state <state>', 'Filter by state')
+  .option('--tree <name>', 'Filter by tree name')
+  .option('--all', 'Include Purchased and Hidden nodes')
+  .action(async (opts) => {
+    out(await reads.researchTrees(cfg(), {
+      state: opts.state as string | undefined,
+      tree: opts.tree as string | undefined,
+      all: opts.all === true,
+    }));
+  });
+
+program.command('recipes')
+  .description('Recipe DB')
+  .action(async () => out(await reads.recipes(cfg())));
+
+program.command('recipe-db')
+  .description('Normalized manufacturing recipe DB with unlock state')
+  .option('--unlocked-only', 'Hide recipes from unpurchased milestones/alts')
+  .option('--item <name>', 'Filter to recipes producing a matching item')
+  .action(async (opts) => {
+    const db = await buildRecipeDb(cfg());
+    out(formatRecipeDb(db, {
+      unlockedOnly: opts.unlockedOnly === true,
+      item: opts.item as string | undefined,
+    }));
+  });
+
+program.command('plan')
+  .description('Production plan: recipe tree + machine counts. Uses LP to minimize raw resource consumption')
+  .requiredOption('--target <item>', 'Target item name or className (e.g. "Iron Plate" or Desc_IronPlate_C)')
+  .requiredOption('--rate <n>', 'Target production rate in items/min')
+  .option('--no-unlocked-only', 'Include locked recipes (default: unlocked recipes only)')
+  .option('--weights <pairs>', 'Override resource weights, e.g. Desc_OreIron_C:2,Desc_OreCopper_C:1')
+  .action(async (opts) => {
+    const rate = num(opts.rate as string);
+    if (!rate || rate <= 0) die('--rate must be a positive number');
+    const weightsRaw = opts.weights as string | undefined;
+    const resourceWeights: Record<string, number> = {};
+    if (weightsRaw) {
+      for (const pair of weightsRaw.split(',')) {
+        const [k, v] = pair.split(':');
+        const w = parseFloat(v ?? '');
+        if (k && Number.isFinite(w)) resourceWeights[k.trim()] = w;
+      }
+    }
+    const db = await buildRecipeDb(cfg());
+    let targetClassName = opts.target as string;
+    if (!targetClassName.startsWith('Desc_')) {
+      const q = targetClassName.toLowerCase();
+      for (const [cn, name] of db.itemNames) {
+        if (name.toLowerCase().includes(q)) { targetClassName = cn; break; }
+      }
+    }
+    out(await solvePlan(cfg(), {
+      targetClassName,
+      targetRate: rate,
+      unlockedOnly: opts.unlockedOnly as boolean,
+      resourceWeights,
+    }));
+  });
+
+program.command('schematics')
+  .description('Schematics / tier progression')
+  .action(async () => out(await reads.schematics(cfg())));
+
+program.command('mods')
+  .description('Installed mod list')
+  .action(async () => out(await reads.mods(cfg())));
+
+program.command('status')
+  .description('Aggregate snapshot (power + prod + machines + alerts)')
+  .action(async () => out(await status(cfg())));
+
+program.command('endpoints')
+  .description('Probe known FRM endpoints, report which respond')
+  .action(async () => out(await reads.endpoints(cfg())));
+
+program.command('factory-map')
+  .description('Cluster all producing buildings into named factory zones. Caches to .frm-cache/factory-map.json')
+  .option('--radius <cm>', 'DBSCAN clustering radius in cm')
+  .option('--auto', 'Auto-pick radius from data (default when --radius is omitted)')
+  .option('--min <n>', 'Minimum cluster size (default 2)')
+  .option('--no-cache', 'Skip writing the cache file')
+  .option('--port-pad <cm>', 'Port detection padding in cm')
+  .action(async (opts) => {
+    const radius = num(opts.radius as string | undefined);
+    const auto = opts.auto === true || radius === undefined;
+    const map = await buildFactoryMap(cfg(), {
+      radius,
+      auto,
+      minSize: num(opts.min as string | undefined, 2),
+      portPaddingCm: num(opts.portPad as string | undefined),
+    });
+    const cache = opts.cache ? writeCache(map) : null;
+    out({ ...map, cachedTo: cache });
+  });
+
+program.command('factory-zones')
+  .description('List clusters from the factory-map cache (id + label + size + power + landmark)')
+  .action(() => {
+    const map = readCache();
+    if (!map) die(`no cache at ${cachePath()}. Run \`frm factory-map\` first.`);
+    out({
+      cachePath: cachePath(),
+      generatedAt: map.generatedAt,
+      radius: map.radius,
+      clusters: map.clusters.map((c) => ({
+        id: c.id,
+        label: c.label,
+        buildings: c.memberIds.length,
+        power: c.power,
+        nearestLandmark: c.nearestLandmark,
+      })),
+    });
+  });
+
+program.command('factory-zone')
+  .description('On-demand live throughput / power / starved-recipe report for a cached zone')
+  .argument('<id-or-label>', 'Zone id or label from frm factory-map')
+  .action(async (target: string) => {
+    out(await factoryZone(cfg(), target));
+  });
+
+program.command('belt-graph')
+  .description('Stitch belt (or pipe) segments into connected chains')
+  .option('--pipes', 'Use getPipes instead of getBelts')
+  .option('--snap <cm>', 'Belt-to-belt snap radius in cm (default 10)')
+  .option('--junction-snap <cm>', 'Belt-to-splitter/merger snap radius in cm (default 300)')
+  .option('--building-snap <cm>', 'Belt-to-building snap radius in cm (default 600)')
+  .option('--dangling', 'Show only chains with unconnected ends')
+  .option('--stats', 'Return summary rows instead of full segment lists')
+  .action(async (opts) => {
+    out(await beltGraph(cfg(), {
+      pipes: opts.pipes === true,
+      snapRadiusCm: num(opts.snap as string | undefined, 10),
+      junctionSnapCm: num(opts.junctionSnap as string | undefined, 300),
+      buildingSnapCm: num(opts.buildingSnap as string | undefined, 600),
+      danglingOnly: opts.dangling === true,
+      stats: opts.stats === true,
+    }));
+  });
+
+program.command('bottlenecks')
+  .description('Classify each starved item as producer-starved, producer-capped, or distribution-issue')
+  .option('--threshold <n>', 'Starved threshold % (default 90)')
+  .option('--top <n>', 'Limit results')
+  .action(async (opts) => {
+    out(await bottlenecks(cfg(), {
+      threshold: num(opts.threshold as string | undefined, 90),
+      top: num(opts.top as string | undefined),
+    }));
+  });
+
+// ---- Write commands ----
+
+program.command('ping')
+  .description('Drop a world ping at coordinates')
+  .argument('<x>', 'X coordinate (UE centimeters)')
+  .argument('<y>', 'Y coordinate (UE centimeters)')
+  .argument('<z>', 'Z coordinate (UE centimeters)')
+  .action(async (xStr: string, yStr: string, zStr: string) => {
+    const x = parseFloat(xStr);
+    const y = parseFloat(yStr);
+    const z = parseFloat(zStr);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      die('ping requires numeric <x> <y> <z> coordinates');
+    }
+    const result = await ping(cfg(), x, y, z);
+    out({ ok: true, action: 'ping', x, y, z, response: result });
+  });
+
+program.command('ping-heading')
+  .description('Ping a point in a compass direction from a player. Compass: 0°=N, 90°=E, 180°=S, 270°=W')
+  .requiredOption('--heading <deg>', 'Compass heading in degrees')
+  .option('--distance <m>', 'Distance in meters (default 100)')
+  .option('--from <player>', 'Reference player name or "me" (default: me)')
+  .action(async (opts) => {
+    const heading = num(opts.heading as string);
+    if (heading === undefined) die('--heading must be a number');
+    out(await pingHeading(cfg(), {
+      from: (opts.from as string | undefined) ?? 'me',
+      heading,
+      distanceM: num(opts.distance as string | undefined, 100)!,
+    }));
+  });
+
+program.command('chat')
+  .description('Send a chat message to all players')
+  .argument('<message...>', 'Message text (multiple words OK)')
+  .action(async (words: string[]) => {
+    const msg = words.join(' ');
+    const result = await chat(cfg(), msg);
+    out({ ok: true, action: 'chat', message: msg, response: result });
+  });
+
+// ---- Raw passthrough ----
+
+program.command('get')
+  .description('Raw GET passthrough, e.g. `frm get getCrateInv`')
+  .argument('<endpoint>', 'FRM endpoint name')
+  .action(async (endpoint: string) => {
+    out(await get(cfg(), endpoint));
+  });
+
+program.command('post')
+  .description('Raw POST passthrough')
+  .argument('<endpoint>', 'FRM endpoint name')
+  .argument('[body]', 'JSON body (default: {})')
+  .action(async (endpoint: string, body?: string) => {
+    let parsed: unknown = {};
+    if (body) {
+      try { parsed = JSON.parse(body); } catch { die(`invalid JSON body: ${body}`); }
+    }
+    out(await post(cfg(), endpoint, parsed));
+  });
+
+// ---- SF-only commands (no FRM credentials needed) ----
+
+program.command('login')
+  .description('Generate a Satisfactory dedicated server API token. Requires SF_API_URL')
+  .option('--password <p>', 'Server password (omit for passwordless login)')
+  .option('--level <level>', 'Auth level: Client | Administrator | InitialAdmin (default: Client)')
+  .action(async (opts) => {
+    const g = program.opts();
+    const sfApiUrl = typeof g.sfApiUrl === 'string' ? g.sfApiUrl : process.env.SF_API_URL;
+    if (!sfApiUrl) die('SF_API_URL not set (env or --sf-api-url). Format: https://host:port');
+    const level = (opts.level as string | undefined) ?? 'Client';
+    if (!['Client', 'Administrator', 'InitialAdmin'].includes(level)) {
+      die(`invalid --level: ${level}. Must be Client, Administrator, or InitialAdmin.`);
+    }
+    const password = opts.password as string | undefined;
+    const result = password
+      ? await passwordLogin(sfApiUrl, password, level as 'Client' | 'Administrator')
+      : await passwordlessLogin(sfApiUrl, level as 'Client' | 'Administrator' | 'InitialAdmin');
+    if (!result.ok) die(`login failed: ${result.error}`);
+    out({ ok: true, token: result.token, level, hint: 'Add this to your .env as: SF_API_TOKEN=<token>' });
+  });
+
+program.command('server-state')
+  .description('Probe the Satisfactory dedicated server HTTPS API. Requires SF_API_URL')
+  .action(async () => {
+    const g = program.opts();
+    const sfApiUrl = typeof g.sfApiUrl === 'string' ? g.sfApiUrl : process.env.SF_API_URL;
+    const sfApiToken = typeof g.sfApiToken === 'string' ? g.sfApiToken : process.env.SF_API_TOKEN;
+    if (!sfApiUrl) die('SF_API_URL not set (env or --sf-api-url). Format: https://host:port');
+    out(sfApiToken
+      ? await queryServerState(sfApiUrl, sfApiToken)
+      : await healthCheck(sfApiUrl));
+  });
+
+// ---- Session ----
+
+program.command('session-baseline')
+  .description('Capture a login snapshot for every known player. Run once before frm serve')
+  .action(async () => {
+    const written = await baselineAllPlayers(cfg());
+    out({ baselined: written });
+  });
+
+// ---- Coord subcommands ----
+
+program.command('coord')
+  .description('Coordinate math + landmark lookup. Reads stdin JSON for nearest/bbox/cluster')
+  .argument('<op>', 'Sub-op: distance | nearest | bbox | nearest-landmark | cluster | inside | to-map | from-map | me | player')
+  .argument('[args...]', 'Positional args (coordinates or player name)')
+  .option('--from <player>', 'Reference player: "me" or player name')
+  .option('--top <n>', 'Limit results')
+  .option('--3d', 'Use 3D distance')
+  .option('--radius <cm>', 'Cluster radius in cm')
+  .option('--bbox <coords>', 'Bounding box: minX,minY,maxX,maxY[,minZ,maxZ]')
+  .addHelpText('after', `
+Examples:
+  frm resources | frm coord nearest --from me --top 3
+  frm coord distance 100 200 300 400
+  frm coord cluster --radius 50000`)
+  .action(async (op: string, args: string[], opts) => {
+    const flags: Record<string, string | boolean | undefined> = {
+      from: opts.from as string | undefined,
+      top: opts.top as string | undefined,
+      '3d': opts['3d'] === true,
+      radius: opts.radius as string | undefined,
+      bbox: opts.bbox as string | undefined,
+    };
+    out(await coordDispatch(cfg(), [op, ...args], flags));
+  });
+
+// ---- Hypertube subcommands ----
+
+program.command('hypertube')
+  .description('Hypertube cannon planner / calculator')
+  .argument('<op>', 'Sub-op: distance | entrances | velocity | angle | plan')
+  .argument('[args...]', 'Additional args (e.g. <from> <to> for plan sub-op)')
+  .option('--entrances <n>', 'Number of entrances')
+  .option('--distance <m>', 'Distance in meters')
+  .option('--angle <deg>', 'Launch angle in degrees (default 45)')
+  .option('--max-entrances <n>', 'Max entrances to try (default 17)')
+  .option('--snap-angle <n>', 'Angle snap degrees (default 5)')
+  .option('--snap-heading <n>', 'Heading snap degrees (default 10)')
+  .option('--no-ping', 'Skip pinging launch/landing')
+  .option('--g <n>', 'Effective gravity m/s² (default 5.88)')
+  .option('--from <ref>', 'Origin ref: "me", player name, zone id/label, or x,y[,z]')
+  .addHelpText('after', `
+Examples:
+  frm hypertube plan me "Steel Zone"
+  frm hypertube entrances --distance 500
+  frm hypertube distance --entrances 8 --angle 30`)
+  .action(async (op: string, args: string[], opts) => {
+    const flags: Record<string, string | boolean | undefined> = {
+      entrances: opts.entrances as string | undefined,
+      distance: opts.distance as string | undefined,
+      angle: opts.angle as string | undefined,
+      'max-entrances': opts.maxEntrances as string | undefined,
+      'snap-angle': opts.snapAngle as string | undefined,
+      'snap-heading': opts.snapHeading as string | undefined,
+      'no-ping': opts.ping === false,
+      g: opts.g as string | undefined,
+      from: opts.from as string | undefined,
+    };
+    out(await hypertubeDispatch(cfg(), [op, ...args], flags));
+  });
+
+// ---- Entry point ----
+
+program.parseAsync().catch((err) => {
   if (err instanceof FrmError) {
     die(`[${err.endpoint}] ${err.message}`);
   }
