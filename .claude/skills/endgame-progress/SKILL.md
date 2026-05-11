@@ -37,6 +37,21 @@ Three parallel reads, then synthesize.
    ```
    Default filter hides `Hidden` and `Purchased` — what's left is the actionable backlog. Each node has `cost[].donated` vs `cost[].required` so you can see partial progress.
 
+   **Rank by closeness to completion (deterministic, no eyeballing the cost array):**
+   ```
+   frm research-trees --state Available | jq '
+     map({
+       name,
+       closeRatio: (([.cost[] | (.donated // 0) / (.required // 1)] | min) // 0),
+       blockers: [.cost[] | select((.donated // 0) < .required)
+                          | {item, missing: (.required - (.donated // 0))}]
+     })
+     | sort_by(-.closeRatio)
+     | .[0:5]
+   '
+   ```
+   `closeRatio` is the *minimum* per-ingredient donation ratio, so the lowest blocker drives the score — a node showing 0.95 means *every* ingredient is at least 95% donated. Sort descending, take top 5.
+
 3. **Pull schematic completion (for project assembly progress).**
    ```
    frm schematics

@@ -32,7 +32,7 @@ Locate something in-world, then drop a ping at the coordinates.
 1. **Disambiguate the ask if genuinely ambiguous.** "Where's my screw factory" can mean an assembler on Screws, a constructor on Screws, or storage holding screws. Ask one short clarifying question only when the data can't disambiguate.
 
 2. **Query FRM** with the most specific filter. Examples:
-   - "Nearest hard drive / crash site": `frm get getDropPod` → filter `Looted == false` → pipe to `frm coord nearest --from me --top 1`. The `node -e` filter pattern: `frm get getDropPod | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const a=JSON.parse(d);process.stdout.write(JSON.stringify(a.filter(p=>!p.Looted)));});" | frm coord nearest --from me --top 1`
+   - "Nearest hard drive / crash site": `frm get getDropPod | jq '[.[] | select(.Looted == false)]' | frm coord nearest --from me --top 1`
    - "Find my idle assemblers running Copper Rotor" → `frm factory --idle --recipe "Copper Rotor"`
    - "Where's the derailed train" → `frm trains` then filter `Derailed || PendingDerail`
    - "Closest pure iron node" → `frm resources | frm coord nearest --from me --top 1` after filtering `Name: "Iron Ore", Purity: "Pure", Exploited: false`

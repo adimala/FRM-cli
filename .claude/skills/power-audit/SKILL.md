@@ -26,6 +26,17 @@ If you see all three on a circuit, brownout will trip when the next overclocked 
    ```
    For each circuit, record: `CircuitGroupID`, `PowerProduction`, `PowerConsumed`, `PowerCapacity`, `PowerMaxConsumed`, `BatteryPercent`, `BatteryCapacity`, `BatteryDifferential`. Skip circuits with `PowerCapacity == 0` (empty/disconnected).
 
+   **Brownout-triple filter (one-liner, same logic as `power-watch.sh`):**
+   ```
+   frm power | jq '[
+     .[] | select((.PowerCapacity // 0) > 0)
+         | . + {util: (.PowerConsumed / .PowerCapacity),
+                maxOver: (.PowerMaxConsumed > .PowerCapacity)}
+         | select(.util > 0.95 and .BatteryDifferential < 0 and .maxOver)
+   ]'
+   ```
+   Empty array = no circuit currently sits on the brownout-imminent triple. Non-empty = surface those circuit IDs immediately in the diagnosis.
+
 2. **Flag risks per circuit.**
    - **Brownout-imminent**: signal triple above.
    - **Fuse risk**: `PowerMaxConsumed > PowerCapacity` (peak already overshot capacity — a fuse trip happened or will).
