@@ -35,11 +35,11 @@ If the user only gave an item name, resolve the ClassName via `frm prod --item "
    ```
    Each result has `measuredPerMin`, `beltMaxPerMin`, `saturation`, `confidence`, `location`. Note: FRM only knows about belts that have a Conveyor Throughput Monitor placed on them. Sparse coverage is normal — gaps are expected.
 
-2. **Sort by location proximity to the consumer** (if known):
+2. **Sort by location proximity to the consumer** (if known) — pass the consumer coords positionally (`--from` only accepts player names):
    ```
-   frm throughput | frm coord nearest --from <consumer-coords> --top 10
+   frm throughput --item "<item>" | frm coord nearest <consumer-x> <consumer-y> --top 10
    ```
-   This orders monitors by distance from the starving machine, so you can read upstream-to-downstream.
+   Output is `{reference, mode, count, results: [...]}` — the original throughput row is preserved under `.results[].raw`. `results[]` is sorted ascending by distance, so the closest monitor (downstream end) comes first; reverse to walk upstream → downstream.
 
 3. **Pull smart-splitter rules for the item.**
    ```
@@ -54,6 +54,18 @@ If the user only gave an item name, resolve the ClassName via `frm prod --item "
    - **First monitor at low `saturation` while downstream is starved** = upstream isn't producing enough; problem is further back.
    - **Monitor at `saturation >= 0.99` on a Mk-N belt where Mk-N+1 would relieve it** = belt-tier-bound. Recommend upgrade.
    - **Smart splitter on the route routing the item to a direction the consumer isn't on** = misroute. Match splitter location against route geometry.
+
+   **Detect drops automatically** — chain into the step-2 pipe and unwrap `.results[].raw` for the throughput fields:
+   ```
+   frm throughput --item "<item>" | frm coord nearest <consumer-x> <consumer-y> --top 20 | jq '
+     [.results[].raw] | reverse as $s
+     | [range(1; $s|length)
+        | {upstream: $s[.-1].location, downstream: $s[.].location,
+           drop: ($s[.-1].measuredPerMin - $s[.].measuredPerMin)}]
+     | map(select(.drop > 60))
+   '
+   ```
+   Empty array = no >60/min drop between adjacent monitors. Each element = one suspect segment to investigate (smart splitter, manifold tap, belt downgrade).
 
 5. **Cross-check with priority mergers.** If a priority merger sits between producer and consumer with the consumer's feed at `priority > 0` and another feed at `priority 0`, the other feed wins whenever it has supply — your consumer only gets the leftover. Common cause for "intermittent starvation."
 

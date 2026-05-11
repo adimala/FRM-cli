@@ -48,7 +48,11 @@ Start at the machine(s) the user is asking about.
 
    ### 0% < productivity < 100% → partial supply
 
-   Some input is reaching the machine but not enough. From the `frm factory` output, find the ingredient with the lowest `ConsPercent` — that's the one to trace. Continue to Phase B against that ingredient.
+   Some input is reaching the machine but not enough. Find the ingredient with the lowest `ConsPercent` — that's the one to trace:
+   ```
+   frm factory --recipe "<recipe>" | jq '[.[].ingredients[]] | min_by(.ConsPercent // 100) | {Name, ConsPercent}'
+   ```
+   Field names are PascalCase (`Name`, `ConsPercent`) on `ingredients[]` — distinct from the lowercase fields on the parent factory entry. Continue to Phase B against the returned `Name`.
 
    ### productivity == 100% but the user thinks it's slow
 

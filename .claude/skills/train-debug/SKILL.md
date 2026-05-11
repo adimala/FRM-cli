@@ -31,6 +31,14 @@ Walk a misbehaving train back to its likely cause using FRM's train + signal end
    - `problemTrains[]` — each with `issues[]` (e.g. `derailed`, `idle`, `path:PDE_NoPath`, `self-driving:SDLE_BlockedPath`) and up to 3 `nearestSignals` within 500 m
    - `invalidBlocks[]` — signals where `BlockValid != RBV_Valid`
 
+   **Pre-join each problem train with its first non-Proceed nearby signal** (saves manually correlating arrays):
+   ```
+   frm trains-health | jq '.problemTrains | map(. + {
+     blockingSignal: ([.nearestSignals[]? | select(.aspect != "RBV_Proceed")] | first)
+   })'
+   ```
+   `blockingSignal: null` on a train usually means the issue isn't signal-blocked (e.g. derailed or no-path) — check the `issues[]` array directly for those.
+
 2. **Diagnose by issue type.**
    For each `problemTrain`:
 
