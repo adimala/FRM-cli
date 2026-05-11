@@ -175,6 +175,11 @@ export function solvePlanFromDb(db: RecipeDb, opts: PlanOptions): PlanResult {
   const poolProduced = new Set<string>();
   for (const r of pool) for (const p of r.products) poolProduced.add(p.className);
 
+  // Items in NODE_RESOURCES are extractable from resource nodes and must remain raw (free supply)
+  // even when some recipe also produces them as a byproduct (e.g. Water from Aluminum Scrap).
+  // Treating node resources as non-raw creates water-loop infeasibility in aluminum chains.
+  const nodeResourceClassNames = new Set(Object.keys(NODE_RESOURCES));
+
   // Collect all items touched by this recipe pool
   const items = new Map<string, { name: string; isFluid: boolean; isRaw: boolean }>();
   for (const r of pool) {
@@ -183,7 +188,7 @@ export function solvePlanFromDb(db: RecipeDb, opts: PlanOptions): PlanResult {
         items.set(x.className, {
           name: x.name,
           isFluid: db.fluidClassNames.has(x.className),
-          isRaw: !poolProduced.has(x.className),
+          isRaw: !poolProduced.has(x.className) || nodeResourceClassNames.has(x.className),
         });
       }
     }
