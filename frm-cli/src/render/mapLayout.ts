@@ -1,4 +1,4 @@
-import type { FactoryMap, FactoryMapCluster } from '../commands/factoryMap.js';
+import type { FrmFactoryMapOut, FrmFactoryMapClusterOut } from '../frm-types-out.js';
 import type { FrmPlayer } from '../frm-types.js';
 
 export interface MapBounds {
@@ -13,7 +13,7 @@ export interface ClusterPin {
   index: number;
   x: number;
   y: number;
-  cluster: FactoryMapCluster;
+  cluster: FrmFactoryMapClusterOut;
 }
 
 export interface PlayerPin {
@@ -36,7 +36,7 @@ export interface MapLayout {
 }
 
 export function buildMapLayout(
-  map: FactoryMap,
+  map: FrmFactoryMapOut,
   players: FrmPlayer[],
   opts?: { minBuildings?: number },
 ): MapLayout {

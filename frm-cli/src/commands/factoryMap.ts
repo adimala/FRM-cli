@@ -17,11 +17,9 @@ import type { FrmFactoryMapClusterOut, FrmFactoryMapOut } from '../frm-types-out
 export const SCHEMA_VERSION = 4;
 const CACHE_PATH = resolve(process.cwd(), '.frm-cache', 'factory-map.json');
 
-/** @deprecated Use FrmFactoryMapClusterOut from frm-types-out.js instead. */
-export type FactoryMapCluster = FrmFactoryMapClusterOut;
-
-/** @deprecated Use FrmFactoryMapOut from frm-types-out.js instead. */
-export type FactoryMap = FrmFactoryMapOut;
+// Short internal aliases. External callers import the canonical Frm*Out names from frm-types-out.
+type FactoryMapCluster = FrmFactoryMapClusterOut;
+type FactoryMap = FrmFactoryMapOut;
 
 interface FactoryRow {
   kind: 'factory' | 'generator';
@@ -542,7 +540,10 @@ export async function buildFactoryMap(
     return count >= minSize;
   });
 
-  // Pre-fetch ancillary data once
+  // Pre-fetch ancillary data once.
+  // portPad = 15000 cm = 150m halo around each cluster's AABB when matching nearby
+  // train/drone/storage ports. Empirically matches the distance at which a station
+  // visually "belongs" to a factory cluster without absorbing distant unrelated ones.
   const portPad = opts.portPaddingCm ?? 15000;
   const [stations, drones, storage] = await Promise.all([
     fetchSafe<any>(cfg, '/getTrainStation'),

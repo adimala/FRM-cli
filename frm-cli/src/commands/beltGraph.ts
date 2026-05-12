@@ -1,6 +1,8 @@
 import { get } from '../client.js';
 import type { Config } from '../env.js';
 import { distance3D } from '../coord.js';
+import { SpatialIndex, ptToAABB, pointToSegmentDist3D } from '../coord-geom.js';
+import { tierFor } from '../tier.js';
 
 // Raw shape from /getBelts and /getPipes (identical structure).
 interface RawSegment {
@@ -45,31 +47,6 @@ interface RawThroughputMonitor {
 interface TaggedSegment {
   raw: RawSegment;
   kind: 'belt' | 'pipe' | 'lift';
-}
-
-// Belt tier capacities in items/min. Mk6+ exists in later game but typically unlocked later.
-const BELT_TIERS: Array<{ tier: string; ipm: number }> = [
-  { tier: 'Mk1', ipm: 60 },
-  { tier: 'Mk2', ipm: 120 },
-  { tier: 'Mk3', ipm: 270 },
-  { tier: 'Mk4', ipm: 480 },
-  { tier: 'Mk5', ipm: 780 },
-  { tier: 'Mk6', ipm: 1200 },
-];
-
-// Pipe tier capacities in m³/min. Only Mk1/Mk2 exist (more may be added in future updates).
-const PIPE_TIERS: Array<{ tier: string; ipm: number }> = [
-  { tier: 'Mk1', ipm: 300 },
-  { tier: 'Mk2', ipm: 600 },
-];
-
-export function capacityToTier(ipm: number, mode: 'belt' | 'pipe' = 'belt'): string {
-  if (ipm <= 0) return 'unknown';
-  const tiers = mode === 'pipe' ? PIPE_TIERS : BELT_TIERS;
-  const match = tiers.find((t) => t.ipm === ipm);
-  if (match) return match.tier;
-  const above = tiers.find((t) => t.ipm > ipm);
-  return above ? `${above.tier}-` : `Mk${tiers.length}+`;
 }
 
 // FRM returns ItemsPerMinute=0 for all pipe segments — derive tier and capacity from class name.
@@ -241,75 +218,6 @@ export interface BeltGraphResult {
   chains: Chain[] | ChainSummary[];
 }
 
-// ---------- spatial index ----------
-
-class SpatialIndex {
-  private grid = new Map<string, Array<{ segIdx: number; end: 0 | 1; pt: { x: number; y: number; z: number } }>>();
-  private cell: number;
-
-  constructor(cellSize: number) {
-    this.cell = Math.max(cellSize, 0.1);
-  }
-
-  private key(x: number, y: number, z: number): string {
-    return `${Math.floor(x / this.cell)},${Math.floor(y / this.cell)},${Math.floor(z / this.cell)}`;
-  }
-
-  add(segIdx: number, end: 0 | 1, pt: { x: number; y: number; z: number }): void {
-    const k = this.key(pt.x, pt.y, pt.z);
-    let bucket = this.grid.get(k);
-    if (!bucket) { bucket = []; this.grid.set(k, bucket); }
-    bucket.push({ segIdx, end, pt });
-  }
-
-  findNear(pt: { x: number; y: number; z: number }, radius: number): Array<{ segIdx: number; end: 0 | 1 }> {
-    const cx = Math.floor(pt.x / this.cell);
-    const cy = Math.floor(pt.y / this.cell);
-    const cz = Math.floor(pt.z / this.cell);
-    const out: Array<{ segIdx: number; end: 0 | 1 }> = [];
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dz = -1; dz <= 1; dz++) {
-          const bucket = this.grid.get(`${cx + dx},${cy + dy},${cz + dz}`);
-          if (!bucket) continue;
-          for (const e of bucket) {
-            if (distance3D(pt, e.pt) <= radius) out.push({ segIdx: e.segIdx, end: e.end });
-          }
-        }
-      }
-    }
-    return out;
-  }
-}
-
-// ---------- point-to-AABB distance ----------
-
-// Returns 0 if the point is inside the box; otherwise returns the Euclidean distance
-// from the point to the nearest face of the box.
-function ptToAABB(
-  p: { x: number; y: number; z: number },
-  box: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } },
-): number {
-  const dx = Math.max(box.min.x - p.x, 0, p.x - box.max.x);
-  const dy = Math.max(box.min.y - p.y, 0, p.y - box.max.y);
-  const dz = Math.max(box.min.z - p.z, 0, p.z - box.max.z);
-  return Math.sqrt(dx * dx + dy * dy + dz * dz);
-}
-
-// ---------- point-to-segment distance ----------
-
-function pointToSegmentDist3D(
-  p: { x: number; y: number; z: number },
-  a: { x: number; y: number; z: number },
-  b: { x: number; y: number; z: number },
-): number {
-  const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
-  const len2 = dx * dx + dy * dy + dz * dz;
-  if (len2 === 0) return distance3D(p, a);
-  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy + (p.z - a.z) * dz) / len2));
-  return distance3D(p, { x: a.x + t * dx, y: a.y + t * dy, z: a.z + t * dz });
-}
-
 // ---------- union-find ----------
 
 class UnionFind {
@@ -330,9 +238,9 @@ class UnionFind {
 function orderChain(segs: TaggedSegment[], snapRadiusCm: number): TaggedSegment[] {
   if (segs.length <= 1) return segs;
 
-  const idx = new SpatialIndex(snapRadiusCm * 2);
+  const idx = new SpatialIndex<{ segIdx: number; end: 0 | 1 }>(snapRadiusCm * 2);
   for (let i = 0; i < segs.length; i++) {
-    idx.add(i, 1, segs[i].raw.location1);
+    idx.add(segs[i].raw.location1, { segIdx: i, end: 1 });
   }
 
   const isStart: boolean[] = segs.map((sg) => {
@@ -347,8 +255,8 @@ function orderChain(segs: TaggedSegment[], snapRadiusCm: number): TaggedSegment[
   const remaining = new Map(segs.map((s, i) => [s.raw.ID, { seg: s, i }]));
   remaining.delete(current.raw.ID);
 
-  const loc0idx = new SpatialIndex(snapRadiusCm * 2);
-  for (const { seg, i } of remaining.values()) loc0idx.add(i, 0, seg.raw.location0);
+  const loc0idx = new SpatialIndex<{ segIdx: number; end: 0 | 1 }>(snapRadiusCm * 2);
+  for (const { seg, i } of remaining.values()) loc0idx.add(seg.raw.location0, { segIdx: i, end: 0 });
 
   const visited = new Set<string>([current.raw.ID]);
   while (remaining.size > 0) {
@@ -381,10 +289,10 @@ export function buildChains(tagged: TaggedSegment[], snapRadiusCm: number, pipeM
   const n = tagged.length;
   if (n === 0) return [];
 
-  const idx = new SpatialIndex(snapRadiusCm * 2);
+  const idx = new SpatialIndex<{ segIdx: number; end: 0 | 1 }>(snapRadiusCm * 2);
   for (let i = 0; i < n; i++) {
-    idx.add(i, 0, tagged[i].raw.location0);
-    idx.add(i, 1, tagged[i].raw.location1);
+    idx.add(tagged[i].raw.location0, { segIdx: i, end: 0 });
+    idx.add(tagged[i].raw.location1, { segIdx: i, end: 1 });
   }
 
   const uf = new UnionFind(n);
@@ -448,7 +356,7 @@ export function buildChains(tagged: TaggedSegment[], snapRadiusCm: number, pipeM
         lengthCm: t.raw.Length ?? 0,
         capacityPerMin: rawIpm,
         // Lifts share the belt tier ladder (Mk1=60 … Mk6=1200) and contribute to bottleneck calc.
-        tier: t.kind === 'belt' || t.kind === 'lift' ? capacityToTier(rawIpm, 'belt')
+        tier: t.kind === 'belt' || t.kind === 'lift' ? tierFor(rawIpm, 'belt')
             : 'unknown',
       };
     });
@@ -458,7 +366,7 @@ export function buildChains(tagged: TaggedSegment[], snapRadiusCm: number, pipeM
       : firstNonLift.raw.ItemsPerMinute ?? 0;
     const nominalTier: string = firstNonLift.kind === 'pipe'
       ? pipeClassToCapacity(firstNonLift.raw.ClassName ?? '').tier
-      : capacityToTier(nominalIpm, 'belt');
+      : tierFor(nominalIpm, 'belt');
 
     // Bottleneck = lowest-capacity conveyor segment. Lifts use the same belt tier ladder
     // (Mk1=60 … Mk6=1200) so a low-tier lift on a high-tier belt run is a real downgrade.
@@ -558,14 +466,14 @@ export function resolveJunctions(
   const maxHalfDiag = indexed.reduce((m, e) => Math.max(m, e.halfDiag), 0);
   const searchRadius = maxHalfDiag + junctionMarginCm;
 
-  const jIdx = new SpatialIndex(searchRadius * 2);
-  for (const e of indexed) jIdx.add(e.idx, 0, e.centre);
+  const jIdx = new SpatialIndex<number>(searchRadius * 2);
+  for (const e of indexed) jIdx.add(e.centre, e.idx);
 
   function snapJunction(pt: { x: number; y: number; z: number }): { ref: JunctionRef; dist: number; centerDist: number } | null {
     const candidates = jIdx.findNear(pt, searchRadius);
     if (candidates.length === 0) return null;
     let best: { ref: JunctionRef; dist: number; centerDist: number } | null = null;
-    for (const { segIdx } of candidates) {
+    for (const segIdx of candidates) {
       const e = indexed[segIdx];
       const dist = e.box ? ptToAABB(pt, e.box) : distance3D(pt, e.centre);
       if (dist > junctionMarginCm) continue;
@@ -698,16 +606,16 @@ export function resolveBuildings(
   const maxHalfDiag = indexed.reduce((m, e) => Math.max(m, e.halfDiag), 0);
   const searchRadius = maxHalfDiag + marginCm;
 
-  const bIdx = new SpatialIndex(searchRadius * 2);
+  const bIdx = new SpatialIndex<number>(searchRadius * 2);
   for (let i = 0; i < indexed.length; i++) {
-    bIdx.add(i, 0, indexed[i].centre);
+    bIdx.add(indexed[i].centre, i);
   }
 
   function snapPoint(pt: { x: number; y: number; z: number }): { ref: BuildingRef; dist: number; centerDist: number } | null {
     const candidates = bIdx.findNear(pt, searchRadius);
     if (candidates.length === 0) return null;
     let best: { ref: BuildingRef; dist: number; centerDist: number } | null = null;
-    for (const { segIdx } of candidates) {
+    for (const segIdx of candidates) {
       const { bldg, centre } = indexed[segIdx];
       const dist = bldg.boundingBox
         ? ptToAABB(pt, bldg.boundingBox)
@@ -1034,6 +942,10 @@ export async function beltGraph(
   } = {}
 ): Promise<BeltGraphResult> {
   const segmentEndpoint = opts.pipes ? '/getPipes' : '/getBelts';
+  // snapRadius = 10 cm: welding tolerance between adjacent segment endpoints when
+  // stitching them into chains. FRM endpoint coordinates are usually exact (<1 cm
+  // separation between mating ports), so 10 cm leaves headroom without merging
+  // distinct lines that happen to pass near each other.
   const snapRadius = opts.snapRadiusCm ?? 10;
   // Both junction and building snap are now AABB-margins (distance to the AABB face) and use
   // the same metric, so closest-wins arbitration between them is well-defined. Defaults of

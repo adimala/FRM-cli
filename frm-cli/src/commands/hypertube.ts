@@ -1,5 +1,6 @@
 import { resolvePlayerLocation, type Point } from '../coord.js';
-import { readCache, type FactoryMapCluster } from './factoryMap.js';
+import { readCache } from './factoryMap.js';
+import type { FrmFactoryMapClusterOut } from '../frm-types-out.js';
 import { ping, chat } from './writes.js';
 import type { Config } from '../env.js';
 
@@ -122,7 +123,7 @@ function parseCoords(s: string): Point | null {
   return { x: parts[0], y: parts[1], z: parts[2] };
 }
 
-function clusterCenter(c: FactoryMapCluster): Point {
+function clusterCenter(c: FrmFactoryMapClusterOut): Point {
   if (c.bbox?.center) return c.bbox.center;
   throw new Error(`cluster ${c.id} has no bbox`);
 }

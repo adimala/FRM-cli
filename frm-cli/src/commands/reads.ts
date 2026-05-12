@@ -11,6 +11,7 @@ import type {
   FrmSignalOut, FrmSplitterOut, FrmLiftOut,
   FrmArtifactOut, FrmSlugOut, FrmResearchTreeOut, FrmSinkOut,
 } from '../frm-types-out.js';
+import { tierFor } from '../tier.js';
 
 export const power = (cfg: Config) => get(cfg, '/getPower');
 
@@ -42,10 +43,9 @@ export async function prod(cfg: Config, opts: { starved?: boolean; threshold?: n
 }
 
 // Shared mapping from FRM's PascalCase getFactory shape to our camelCase view.
-// Exported so other commands (input-check, output-check) can fetch and map without
-// re-implementing the field translation.
-/** @deprecated Import FrmFactoryOut from frm-types-out.js instead. */
-export type FactoryBuilding = FrmFactoryOut;
+// Short internal alias. Other commands (input-check, output-check) should import
+// FrmFactoryOut directly from frm-types-out.
+type FactoryBuilding = FrmFactoryOut;
 
 export function mapFactoryBuilding(r: FrmBuilding): FrmFactoryOut {
   return {
@@ -394,19 +394,6 @@ export async function splitters(
   return items;
 }
 
-// Belt tier lookup — mirrors beltGraph.ts capacityToTier but kept local to avoid a circular import.
-function liftTier(ipm: number): string {
-  if (ipm <= 0) return 'unknown';
-  const tiers = [
-    { tier: 'Mk1', ipm: 60 }, { tier: 'Mk2', ipm: 120 }, { tier: 'Mk3', ipm: 270 },
-    { tier: 'Mk4', ipm: 480 }, { tier: 'Mk5', ipm: 780 }, { tier: 'Mk6', ipm: 1200 },
-  ];
-  const match = tiers.find((t) => t.ipm === ipm);
-  if (match) return match.tier;
-  const above = tiers.find((t) => t.ipm > ipm);
-  return above ? `${above.tier}-` : 'Mk6+';
-}
-
 // Conveyor lifts (vertical conveyors). Same underlying data as getBelts but lift actors only.
 // `connected` = both ends have a connected belt or building. `--disconnected` surfaces orphaned lifts.
 export async function lifts(
@@ -420,7 +407,7 @@ export async function lifts(
     className: l.ClassName,
     lengthM: +(l.Length / 100).toFixed(1),
     itemsPerMin: l.ItemsPerMinute,
-    tier: liftTier(l.ItemsPerMinute),
+    tier: tierFor(l.ItemsPerMinute),
     connectedBottom: !!l.Connected0,
     connectedTop: !!l.Connected1,
     connected: !!l.Connected0 && !!l.Connected1,
