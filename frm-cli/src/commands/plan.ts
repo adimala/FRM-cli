@@ -1,6 +1,7 @@
 import { createRequire } from 'module';
 import type { Config } from '../env.js';
 import { buildRecipeDb, reachableRecipes, type NormalizedRecipe, type RecipeDb } from './recipeDb.js';
+import { withBench } from '../bench/instrument.js';
 
 const require = createRequire(import.meta.url);
 
@@ -120,6 +121,24 @@ export function solvePlanFromDb(db: RecipeDb, opts: PlanOptions): PlanResult {
 }
 
 function buildAndSolve(
+  pool: NormalizedRecipe[],
+  items: Map<string, { name: string; isFluid: boolean; isRaw: boolean }>,
+  targetClassName: string,
+  targetRate: number,
+  targetName: string,
+  weights: Record<string, number>,
+  db: RecipeDb,
+  fluidConsumersInPool: Set<string>,
+  unlockedOnly: boolean,
+): PlanResult {
+  return withBench(
+    'fn:plan.buildAndSolve',
+    { recipes: pool.length, items: items.size, targetClassName, targetRate, unlockedOnly },
+    () => _buildAndSolveImpl(pool, items, targetClassName, targetRate, targetName, weights, db, fluidConsumersInPool, unlockedOnly),
+  );
+}
+
+function _buildAndSolveImpl(
   pool: NormalizedRecipe[],
   items: Map<string, { name: string; isFluid: boolean; isRaw: boolean }>,
   targetClassName: string,

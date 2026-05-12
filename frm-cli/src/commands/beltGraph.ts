@@ -2,6 +2,7 @@ import { get } from '../client.js';
 import type { Config } from '../env.js';
 import { distance3D } from '../coord.js';
 import { fetchFactory } from './reads.js';
+import { withBench } from '../bench/instrument.js';
 
 // Raw shape from /getBelts and /getPipes (identical structure).
 interface RawSegment {
@@ -327,6 +328,15 @@ function orderChain(segs: TaggedSegment[], snapRadiusCm: number): TaggedSegment[
 // ---------- chain builder ----------
 
 export function buildChains(tagged: TaggedSegment[], snapRadiusCm: number, pipeMode = false): Chain[] {
+  return withBench(
+    'fn:buildChains',
+    { n: tagged.length, snapRadiusCm, pipeMode },
+    () => _buildChainsImpl(tagged, snapRadiusCm, pipeMode),
+  );
+}
+
+function _buildChainsImpl(tagged: TaggedSegment[], snapRadiusCm: number, pipeMode: boolean): Chain[] {
+  void pipeMode;
   const n = tagged.length;
   if (n === 0) return [];
 
@@ -457,6 +467,18 @@ export function buildChains(tagged: TaggedSegment[], snapRadiusCm: number, pipeM
 // plain splitter will remain in danglingEnds until resolveBuildings clears them (if the
 // plain splitter happens to be close to a factory building — unlikely) or stay dangling.
 export function resolveJunctions(
+  chains: Chain[],
+  rawJunctions: RawJunction[],
+  junctionSnapCm: number,
+): { chains: Chain[]; junctionNodes: JunctionNode[] } {
+  return withBench(
+    'fn:resolveJunctions',
+    { chains: chains.length, junctions: rawJunctions.length, junctionSnapCm },
+    () => _resolveJunctionsImpl(chains, rawJunctions, junctionSnapCm),
+  );
+}
+
+function _resolveJunctionsImpl(
   chains: Chain[],
   rawJunctions: RawJunction[],
   junctionSnapCm: number,

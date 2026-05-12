@@ -35,6 +35,10 @@ coverage/
 # factory-map.json, sessions/, ping debounce, etc.
 .frm-cache/
 
+# ─── Perf harness artifacts ──────────────────────────────────────────────
+frm-cli/bench/reports/
+frm-cli/bench/fixtures/*.local.json
+
 # Ad-hoc scratch output (jq pipes, dumps) — keep out of history
 scratch/
 tmp/

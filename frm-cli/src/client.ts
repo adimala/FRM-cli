@@ -1,5 +1,6 @@
 import type { Config } from './env.js';
 import { emitSlowCallDiagnostic } from './serverState.js';
+import { withBench } from './bench/instrument.js';
 
 export class FrmError extends Error {
   constructor(message: string, public endpoint: string, public status?: number) {
@@ -19,6 +20,8 @@ async function request<T = unknown>(
   body?: unknown
 ): Promise<T> {
   const ep = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const params: Record<string, unknown> = { method, endpoint: ep };
+  return withBench(`http:${ep}`, params, async () => {
   const url = `${cfg.url}${ep}`;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs);
@@ -53,6 +56,8 @@ async function request<T = unknown>(
   if (diagTimer) clearTimeout(diagTimer);
 
   const text = await res.text();
+  params.status = res.status;
+  params.bytes = text.length;
   let data: unknown;
   try {
     data = text.length ? JSON.parse(text) : null;
@@ -69,7 +74,9 @@ async function request<T = unknown>(
   if (data && typeof data === 'object' && !Array.isArray(data) && (data as any).error) {
     throw new FrmError((data as any).error, ep, res.status);
   }
+  if (Array.isArray(data)) params.itemCount = data.length;
   return data as T;
+  });
 }
 
 export const get = <T = unknown>(cfg: Config, endpoint: string) => request<T>(cfg, 'GET', endpoint);

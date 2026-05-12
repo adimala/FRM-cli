@@ -18,6 +18,7 @@ import { buildRecipeDb, formatRecipeDb } from './commands/recipeDb.js';
 import { solvePlan } from './commands/plan.js';
 import { get, post, FrmError } from './client.js';
 import { healthCheck, queryServerState, passwordlessLogin, passwordLogin } from './serverState.js';
+import { withBench } from './bench/instrument.js';
 
 const HELP = `
 Usage: frm <command> [options]
@@ -519,7 +520,8 @@ async function main() {
   }
 }
 
-main().catch((err) => {
+const argvForBench = process.argv.slice(2);
+withBench(`command:${argvForBench[0] ?? 'help'}`, { argv: argvForBench }, main).catch((err) => {
   if (err instanceof FrmError) {
     die(`[${err.endpoint}] ${err.message}`);
   }

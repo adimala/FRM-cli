@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { get } from '../client.js';
 import type { Config } from '../env.js';
+import { withBench } from '../bench/instrument.js';
 import {
   bbox,
   clusterDBSCAN,
@@ -162,6 +163,12 @@ function mapGeneratorToRow(g: any): FactoryRow {
 }
 
 function autoRadius(points: Point[], minR = 2000, maxR = 20000): number {
+  return withBench('fn:autoRadius', { n: points.length, minR, maxR }, () =>
+    _autoRadiusImpl(points, minR, maxR),
+  );
+}
+
+function _autoRadiusImpl(points: Point[], minR: number, maxR: number): number {
   if (points.length < 2) return minR;
   // Median nearest-neighbor distance × 4, clamped.
   const dists: number[] = [];
@@ -516,6 +523,21 @@ async function fetchSafe<T>(cfg: Config, ep: string): Promise<T[]> {
 export async function buildFactoryMap(
   cfg: Config,
   opts: { radius?: number; auto?: boolean; minSize?: number; portPaddingCm?: number } = {}
+): Promise<FactoryMap> {
+  const params: Record<string, unknown> = { ...opts };
+  return withBench('fn:buildFactoryMap', params, async () => {
+    const result = await _buildFactoryMapImpl(cfg, opts);
+    params.inputBuildings = result.inputBuildings;
+    params.totalBuildings = result.totalBuildings;
+    params.clusters = result.clusters.length;
+    params.noiseBuildings = result.noiseBuildings;
+    return result;
+  });
+}
+
+async function _buildFactoryMapImpl(
+  cfg: Config,
+  opts: { radius?: number; auto?: boolean; minSize?: number; portPaddingCm?: number },
 ): Promise<FactoryMap> {
   const [factory, generatorsRaw] = await Promise.all([
     get(cfg, '/getFactory') as Promise<any[]>,

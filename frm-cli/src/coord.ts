@@ -1,5 +1,6 @@
 import { get } from './client.js';
 import type { Config } from './env.js';
+import { withBench } from './bench/instrument.js';
 
 export interface Point {
   x: number;
@@ -146,6 +147,19 @@ export function clusterDBSCAN(
   minPoints = 2,
   use3D = false,
 ): { clusters: Cluster[]; noise: Located[] } {
+  return withBench(
+    'fn:clusterDBSCAN',
+    { n: items.length, epsilon, minPoints, use3D },
+    () => _clusterDBSCANImpl(items, epsilon, minPoints, use3D),
+  );
+}
+
+function _clusterDBSCANImpl(
+  items: Located[],
+  epsilon: number,
+  minPoints: number,
+  use3D: boolean,
+): { clusters: Cluster[]; noise: Located[] } {
   if (items.length === 0) return { clusters: [], noise: [] };
 
   const dist = use3D ? distance3D : distance2D;
@@ -216,6 +230,14 @@ export function clusterDBSCAN(
 // Order-dependent; use clusterDBSCAN for factory-map zone building.
 
 export function cluster(items: Located[], radius: number, use3D = false): Cluster[] {
+  return withBench(
+    'fn:cluster',
+    { n: items.length, radius, use3D },
+    () => _clusterImpl(items, radius, use3D),
+  );
+}
+
+function _clusterImpl(items: Located[], radius: number, use3D: boolean): Cluster[] {
   const dist = use3D ? distance3D : distance2D;
   const clusters: Cluster[] = [];
   for (const item of items) {
