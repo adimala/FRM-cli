@@ -27,7 +27,7 @@ Gets a list of all conveyor lifts (vertical conveyors). Uses the same underlying
 
 ### `getSplitterMerger`
 **Category:** Factory — Logistics  
-Gets a list of all smart splitters and priority mergers. Regular splitters/mergers are not included.
+Gets a list of all splitters and mergers. Despite this description (and older docs) claiming only smart splitters and priority mergers are returned, live data confirms plain (dumb) splitters (`Build_ConveyorAttachmentSplitter_C`, 580 observed) and plain mergers (`Build_ConveyorAttachmentMerger_C`, 491 observed) ARE included. Smart splitters have a `Splitter` field; priority mergers have a `PriorityMerger` field; plain variants have neither.
 
 | Field | Type | Description |
 |---|---|---|

@@ -1,5 +1,6 @@
 import type { Config } from '../env.js';
 import { fetchFactory } from './reads.js';
+import type { FrmInputCheckOut } from '../frm-types-out.js';
 
 // `frm input-check` — per-machine input-side diagnostic. Diff each machine's recipe
 // ingredients (from getFactory's `ingredients[]`) against its actual inputInventory[]
@@ -113,7 +114,7 @@ function diagnose(
 export async function inputCheck(
   cfg: Config,
   opts: { recipe?: string; id?: string; threshold?: number } = {}
-) {
+): Promise<FrmInputCheckOut> {
   const threshold = opts.threshold ?? 99;
   const buildings = (await fetchFactory(cfg)) as unknown as FactoryBuildingLite[];
 

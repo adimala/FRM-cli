@@ -1,6 +1,7 @@
 import { get } from '../client.js';
 import type { Config } from '../env.js';
 import { readCache } from './factoryMap.js';
+import type { FrmFactoryZoneOut } from '../frm-types-out.js';
 
 interface Throughput {
   item: string;
@@ -9,7 +10,7 @@ interface Throughput {
   utilizationPct: number;
 }
 
-export async function factoryZone(cfg: Config, idOrLabel: string) {
+export async function factoryZone(cfg: Config, idOrLabel: string): Promise<FrmFactoryZoneOut> {
   const map = readCache();
   if (!map) {
     throw new Error('no factory-map cache. Run `frm factory-map` first.');

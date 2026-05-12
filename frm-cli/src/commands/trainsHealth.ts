@@ -2,6 +2,7 @@ import { get } from '../client.js';
 import type { Config } from '../env.js';
 import { distance2D } from '../coord.js';
 import type { FrmTrain, FrmSignal } from '../frm-types.js';
+import type { FrmTrainsHealthOut } from '../frm-types-out.js';
 
 // `frm trains-health` — composite report. Identifies trains in a problem state
 // (derailed, pending-derail, idle, path-error, self-driving error) and correlates
@@ -19,7 +20,7 @@ function trainIssues(t: FrmTrain): string[] {
   return issues;
 }
 
-export async function trainsHealth(cfg: Config) {
+export async function trainsHealth(cfg: Config): Promise<FrmTrainsHealthOut> {
   const [trainsData, signalsData] = await Promise.all([
     get<FrmTrain[]>(cfg, '/getTrains'),
     get<FrmSignal[]>(cfg, '/getTrainSignals').catch(() => [] as FrmSignal[]),

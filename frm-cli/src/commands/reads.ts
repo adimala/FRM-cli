@@ -4,12 +4,17 @@ import { distance3D } from '../coord.js';
 import type {
   FrmProdStat, FrmBuilding, FrmGenerator, FrmSignal,
   FrmSplitterMerger, FrmThroughputCounter, FrmArtifact,
-  FrmPowerSlug, FrmResearchTree,
+  FrmPowerSlug, FrmResearchTree, FrmLift, FrmMapMarker, FrmResourceSink,
 } from '../frm-types.js';
+import type {
+  FrmFactoryOut, FrmProdOut, FrmGeneratorOut, FrmThroughputOut,
+  FrmSignalOut, FrmSplitterOut, FrmLiftOut,
+  FrmArtifactOut, FrmSlugOut, FrmResearchTreeOut, FrmSinkOut,
+} from '../frm-types-out.js';
 
 export const power = (cfg: Config) => get(cfg, '/getPower');
 
-export async function prod(cfg: Config, opts: { starved?: boolean; threshold?: number; item?: string; top?: number }) {
+export async function prod(cfg: Config, opts: { starved?: boolean; threshold?: number; item?: string; top?: number }): Promise<FrmProdOut[]> {
   const data = await get<FrmProdStat[]>(cfg, '/getProdStats');
   let items = data.map((r) => ({
     name: r.Name,
@@ -39,28 +44,10 @@ export async function prod(cfg: Config, opts: { starved?: boolean; threshold?: n
 // Shared mapping from FRM's PascalCase getFactory shape to our camelCase view.
 // Exported so other commands (input-check, output-check) can fetch and map without
 // re-implementing the field translation.
-export interface FactoryBuilding {
-  id: string;
-  name: string;
-  className: string;
-  recipe: string;
-  recipeClassName: string;
-  isProducing: boolean;
-  isPaused: boolean;
-  isConfigured: boolean;
-  productivity: number;
-  manuSpeed: number;
-  powerShards: number;
-  somersloops: number;
-  powerConsumed: number | undefined;
-  location: { x: number; y: number; z: number };
-  production: FrmBuilding['production'];
-  ingredients: FrmBuilding['ingredients'];
-  inputInventory: FrmBuilding['InputInventory'];
-  outputInventory: FrmBuilding['OutputInventory'];
-}
+/** @deprecated Import FrmFactoryOut from frm-types-out.js instead. */
+export type FactoryBuilding = FrmFactoryOut;
 
-export function mapFactoryBuilding(r: FrmBuilding): FactoryBuilding {
+export function mapFactoryBuilding(r: FrmBuilding): FrmFactoryOut {
   return {
     id: r.ID,
     name: r.Name,
@@ -83,7 +70,7 @@ export function mapFactoryBuilding(r: FrmBuilding): FactoryBuilding {
   };
 }
 
-export async function fetchFactory(cfg: Config): Promise<FactoryBuilding[]> {
+export async function fetchFactory(cfg: Config): Promise<FrmFactoryOut[]> {
   const data = await get<FrmBuilding[]>(cfg, '/getFactory');
   return (Array.isArray(data) ? data : []).map(mapFactoryBuilding);
 }
@@ -104,7 +91,7 @@ export async function factory(cfg: Config, opts: { idle?: boolean; recipe?: stri
   return items;
 }
 
-export async function generators(cfg: Config, opts: { idle?: boolean }) {
+export async function generators(cfg: Config, opts: { idle?: boolean }): Promise<FrmGeneratorOut[]> {
   const data = await get<FrmGenerator[]>(cfg, '/getGenerators');
   let items = data.map((r) => ({
     id: r.ID,
@@ -157,7 +144,7 @@ export const powerUsage = (cfg: Config) => get(cfg, '/getPowerUsage');
 export async function throughput(
   cfg: Config,
   opts: { lowSat?: number; minConfidence?: number; item?: string; top?: number } = {}
-) {
+): Promise<FrmThroughputOut[]> {
   const data = await get<FrmThroughputCounter[]>(cfg, '/getThroughputCounter');
   let items = (Array.isArray(data) ? data : []).map((c) => {
     const measured = Number(c.CalculatedAverage ?? 0);
@@ -193,12 +180,12 @@ export async function throughput(
 export async function artifacts(
   cfg: Config,
   opts: { type?: 'sphere' | 'sloop' | string; top?: number } = {}
-) {
+): Promise<FrmArtifactOut[]> {
   const data = await get<FrmArtifact[]>(cfg, '/getArtifacts');
   let items = (Array.isArray(data) ? data : []).map((a) => {
     const name = String(a.Name ?? '');
     const lc = name.toLowerCase();
-    const type = lc.includes('mercer') ? 'sphere' : lc.includes('somersloop') ? 'sloop' : 'unknown';
+    const type: FrmArtifactOut['type'] = lc.includes('mercer') ? 'sphere' : lc.includes('somersloop') ? 'sloop' : 'unknown';
     return {
       id: a.ID,
       name,
@@ -213,11 +200,11 @@ export async function artifacts(
 }
 
 // Power slugs (Blue / Yellow / Purple → 1 / 2 / 5 power shards).
-export async function slugs(cfg: Config, opts: { color?: string; top?: number } = {}) {
+export async function slugs(cfg: Config, opts: { color?: string; top?: number } = {}): Promise<FrmSlugOut[]> {
   const data = await get<FrmPowerSlug[]>(cfg, '/getPowerSlug');
   let items = (Array.isArray(data) ? data : []).map((s) => {
     const name = String(s.Name ?? '');
-    const color = name.toLowerCase().includes('blue')
+    const color: FrmSlugOut['color'] = name.toLowerCase().includes('blue')
       ? 'blue'
       : name.toLowerCase().includes('yellow')
       ? 'yellow'
@@ -229,7 +216,7 @@ export async function slugs(cfg: Config, opts: { color?: string; top?: number } 
       name,
       className: s.ClassName,
       color,
-      shards: color === 'blue' ? 1 : color === 'yellow' ? 2 : color === 'purple' ? 5 : 0,
+      shards: (color === 'blue' ? 1 : color === 'yellow' ? 2 : color === 'purple' ? 5 : 0) as FrmSlugOut['shards'],
       location: s.location,
     };
   });
@@ -247,7 +234,7 @@ export async function slugs(cfg: Config, opts: { color?: string; top?: number } 
 export async function researchTrees(
   cfg: Config,
   opts: { state?: string; tree?: string; all?: boolean } = {}
-) {
+): Promise<FrmResearchTreeOut[]> {
   const data = await get<FrmResearchTree[]>(cfg, '/getResearchTrees');
   let trees = (Array.isArray(data) ? data : []).map((t) => ({
     name: t.Name,
@@ -294,7 +281,7 @@ export async function researchTrees(
 export async function signals(
   cfg: Config,
   opts: { aspect?: string; invalid?: boolean; top?: number } = {}
-) {
+): Promise<FrmSignalOut[]> {
   const data = await get<FrmSignal[]>(cfg, '/getTrainSignals');
   let items = (Array.isArray(data) ? data : []).map((s) => ({
     id: s.ID,
@@ -324,7 +311,7 @@ export async function signals(
 export async function splitters(
   cfg: Config,
   opts: { item?: string; type?: string; all?: boolean; near?: string; radius?: number } = {}
-) {
+): Promise<FrmSplitterOut[]> {
   const [data, factoryBuildings] = await Promise.all([
     get<FrmSplitterMerger[]>(cfg, '/getSplitterMerger'),
     opts.near ? fetchFactory(cfg) : Promise.resolve([] as FactoryBuilding[]),
@@ -332,7 +319,7 @@ export async function splitters(
   let items = (Array.isArray(data) ? data : []).map((s) => {
     const isSplitter = !!s.Splitter;
     const isMerger = !!s.PriorityMerger;
-    const type = isSplitter ? 'smart-splitter' : isMerger ? 'priority-merger' : 'plain';
+    const type: FrmSplitterOut['type'] = isSplitter ? 'smart-splitter' : isMerger ? 'priority-merger' : 'plain';
     return {
       name: s.Name,
       className: s.ClassName,
@@ -405,6 +392,72 @@ export async function splitters(
     });
   }
   return items;
+}
+
+// Belt tier lookup — mirrors beltGraph.ts capacityToTier but kept local to avoid a circular import.
+function liftTier(ipm: number): string {
+  if (ipm <= 0) return 'unknown';
+  const tiers = [
+    { tier: 'Mk1', ipm: 60 }, { tier: 'Mk2', ipm: 120 }, { tier: 'Mk3', ipm: 270 },
+    { tier: 'Mk4', ipm: 480 }, { tier: 'Mk5', ipm: 780 }, { tier: 'Mk6', ipm: 1200 },
+  ];
+  const match = tiers.find((t) => t.ipm === ipm);
+  if (match) return match.tier;
+  const above = tiers.find((t) => t.ipm > ipm);
+  return above ? `${above.tier}-` : 'Mk6+';
+}
+
+// Conveyor lifts (vertical conveyors). Same underlying data as getBelts but lift actors only.
+// `connected` = both ends have a connected belt or building. `--disconnected` surfaces orphaned lifts.
+export async function lifts(
+  cfg: Config,
+  opts: { disconnected?: boolean; top?: number } = {}
+): Promise<FrmLiftOut[]> {
+  const data = await get<FrmLift[]>(cfg, '/getLifts');
+  let items = (Array.isArray(data) ? data : []).map((l) => ({
+    id: l.ID,
+    name: l.Name,
+    className: l.ClassName,
+    lengthM: +(l.Length / 100).toFixed(1),
+    itemsPerMin: l.ItemsPerMinute,
+    tier: liftTier(l.ItemsPerMinute),
+    connectedBottom: !!l.Connected0,
+    connectedTop: !!l.Connected1,
+    connected: !!l.Connected0 && !!l.Connected1,
+    location0: l.location0,
+    location1: l.location1,
+  }));
+  if (opts.disconnected) items = items.filter((l) => !l.connected);
+  if (opts.top) items = items.slice(0, opts.top);
+  return items;
+}
+
+// Player-placed map markers. Name filter is case-insensitive substring match.
+export async function markers(
+  cfg: Config,
+  opts: { name?: string; top?: number } = {}
+) {
+  const data = await get<FrmMapMarker[]>(cfg, '/getMapMarkers');
+  let items = Array.isArray(data) ? data : [];
+  if (opts.name) {
+    const q = opts.name.toLowerCase();
+    items = items.filter((m) => (m.Name ?? '').toLowerCase().includes(q));
+  }
+  if (opts.top) items = items.slice(0, opts.top);
+  return items;
+}
+
+export async function sink(cfg: Config): Promise<FrmSinkOut | null> {
+  const data = await get<FrmResourceSink[]>(cfg, '/getResourceSink');
+  const s = data[0];
+  if (!s) return null;
+  return {
+    coupons: s.NumCoupon,
+    percentToNext: Math.round(s.Percent * 10000) / 100,
+    pointsTotal: s.TotalPoints,
+    pointsToNextCoupon: s.PointsToCoupon,
+    recentTicks: s.GraphPoints,
+  };
 }
 
 const KNOWN = [

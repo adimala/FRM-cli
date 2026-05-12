@@ -29,6 +29,22 @@ const MACHINE_LABELS: Record<string, string> = {
   'Build_Converter_C': 'Converter',
 };
 
+// Base power draw at 100% clock speed (MW). null = recipe-dependent / variable.
+// Particle Accelerator, Quantum Encoder, and Converter have per-recipe power consumption.
+export const BASE_POWER_MW: Record<string, number | null> = {
+  'Build_SmelterMk1_C': 4,
+  'Build_FoundryMk1_C': 16,
+  'Build_ConstructorMk1_C': 4,
+  'Build_AssemblerMk1_C': 15,
+  'Build_ManufacturerMk1_C': 55,
+  'Build_OilRefinery_C': 30,
+  'Build_Blender_C': 75,
+  'Build_Packager_C': 10,
+  'Build_HadronCollider_C': null,
+  'Build_QuantumEncoder_C': null,
+  'Build_Converter_C': null,
+};
+
 // Known fluid item ClassNames — pipeline items that cannot be sunk or stored on belts.
 // Derived from game data; MaxAmount is unreliable (many solids also stack to 50).
 const KNOWN_FLUIDS = new Set([

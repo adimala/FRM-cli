@@ -55,6 +55,7 @@ export interface FrmBuilding {
   Somersloops: number;
   PowerInfo?: FrmPowerInfo;
   location: FrmLocation;
+  BoundingBox?: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } };
   production: FrmBuildingFlowItem[];
   ingredients: FrmBuildingFlowItem[];
   InputInventory: FrmInventorySlot[];
@@ -200,11 +201,44 @@ export interface FrmResearchTree {
   Nodes: FrmResearchNode[];
 }
 
+// /getLifts
+export interface FrmLift {
+  ID: string;
+  Name: string;
+  ClassName: string;
+  location0: FrmLocation;
+  Connected0: boolean | string;
+  location1: FrmLocation;
+  Connected1: boolean | string;
+  Length: number;        // cm
+  ItemsPerMinute: number;
+}
+
+// /getMapMarkers
+export interface FrmMapMarker {
+  Name?: string;
+  ClassName?: string;
+  Color?: string;
+  location?: FrmLocation;
+}
+
 // /getRecipes — minimal; full shape consumed by recipeDb.ts
 export interface FrmRecipeItem {
   Name: string;
   ClassName: string;
   Amount: number;
+}
+
+// /getResourceSink
+export interface FrmResourceSink {
+  Name: string;
+  ClassName: string;
+  CouponType: { Name: string; ClassName: string };
+  NumCoupon: number;
+  Percent: number;
+  GraphPoints: number[];
+  TotalPoints: number;
+  PointsToCoupon: number;
 }
 
 export interface FrmRecipe {

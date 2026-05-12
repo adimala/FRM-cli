@@ -9,16 +9,7 @@
     "command": "pwsh -NoProfile -File ~/.claude/statusline.ps1"
   },
   "hooks": {
-    "PreCompact": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "frm status"
-          }
-        ]
-      }
-    ],
+    "PreCompact": [],
     "Stop": [
       {
         "hooks": [

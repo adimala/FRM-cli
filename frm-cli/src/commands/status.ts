@@ -1,8 +1,9 @@
 import { get } from '../client.js';
 import type { Config } from '../env.js';
 import type { FrmPowerCircuit, FrmProdStat, FrmBuilding, FrmGenerator, FrmTrain, FrmPlayer } from '../frm-types.js';
+import type { FrmStatusOut } from '../frm-types-out.js';
 
-export async function status(cfg: Config) {
+export async function status(cfg: Config): Promise<FrmStatusOut> {
   const [powerArr, prodArr, factoryArr, genArr, trainsArr, playersArr] = await Promise.all([
     get<FrmPowerCircuit[]>(cfg, '/getPower').catch(() => null),
     get<FrmProdStat[]>(cfg, '/getProdStats').catch(() => null),
@@ -73,7 +74,7 @@ export async function status(cfg: Config) {
   if (fuseTripped > 0) alerts.push(`${fuseTripped} machine(s) with fuse tripped`);
   if (derailedTrains > 0) alerts.push(`${derailedTrains} train(s) derailed or pending derail`);
   for (const g of genArr ?? []) {
-    if (g.NuclearWarning && g.NuclearWarning !== '') alerts.push(`nuclear: ${g.Name} ${g.ID}: ${g.NuclearWarning}`);
+    if (g.NuclearWarning && g.NuclearWarning !== '' && g.NuclearWarning.toLowerCase() !== 'none') alerts.push(`nuclear: ${g.Name} ${g.ID}: ${g.NuclearWarning}`);
   }
 
   return {

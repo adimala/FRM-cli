@@ -13,11 +13,10 @@ const V_GROWTH = 1.203;
 const D45_BASE = 16.6356;
 const D45_GROWTH = 1.4108;
 
-// Wiki's flat-ground formula: d = v² · sin(2α) / 11.76
-// Implies effective gravity = 11.76 / 2 = 5.88 m/s² (not real gravity — accounts
-// for UE physics quirks and player drag). We expose this so it can be recalibrated
-// from in-game test launches.
-const G_EFFECTIVE_DEFAULT = 5.88;
+// Wiki's flat-ground formula: d = v² · sin(2α) / g, where g = 11.76 m/s².
+// Not real gravity — accounts for UE physics quirks and player drag.
+// Exposed as a flag so it can be recalibrated from in-game test launches.
+const G_EFFECTIVE_DEFAULT = 11.76;
 
 const MAX_OPEN_ENTRANCES = 17; // exceeding this overshoots map on open cannons
 
@@ -40,7 +39,7 @@ function distance45ForEntrances(n: number): number {
 
 function distanceFlat(v: number, alphaDeg: number, g = G_EFFECTIVE_DEFAULT): number {
   const a = (alphaDeg * Math.PI) / 180;
-  return (v * v * Math.sin(2 * a)) / (2 * g);
+  return (v * v * Math.sin(2 * a)) / g;
 }
 
 // Ballistic range with launch–landing height offset:
@@ -281,7 +280,9 @@ export async function dispatch(cfg: Config, positional: string[], flags: Flags) 
         velocity_kmh: round(v * 3.6, 1),
         low_arc_deg: angles.low !== undefined ? round(angles.low, 2) : null,
         high_arc_deg: angles.high !== undefined ? round(angles.high, 2) : null,
-        note: angles.low === undefined ? 'unreachable at this entrance count' : undefined,
+        note: angles.low === undefined
+          ? 'unreachable at this entrance count'
+          : 'flat ground only — use plan <from> <to> for elevation-adjusted angles',
       };
     }
 

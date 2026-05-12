@@ -1,5 +1,6 @@
 import type { Config } from '../env.js';
 import { fetchFactory } from './reads.js';
+import type { FrmOutputCheckOut } from '../frm-types-out.js';
 
 // `frm output-check` — per-machine output-side diagnostic. Surfaces machines whose
 // output buffers are full or near-full, with explicit liquid awareness because liquid
@@ -128,7 +129,7 @@ function diagnose(
 export async function outputCheck(
   cfg: Config,
   opts: { recipe?: string; id?: string; liquidOnly?: boolean; threshold?: number } = {}
-) {
+): Promise<FrmOutputCheckOut> {
   const threshold = opts.threshold ?? 99;
   const buildings = (await fetchFactory(cfg)) as unknown as FactoryBuildingLite[];
 

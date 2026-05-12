@@ -47,7 +47,9 @@ async function request<T = unknown>(
   } catch (err: any) {
     clearTimeout(timer);
     if (diagTimer) clearTimeout(diagTimer);
-    throw new FrmError(`request failed: ${err?.message ?? err}`, ep);
+    const cause = err?.cause ? ` (cause: ${err.cause?.code ?? err.cause?.message ?? err.cause})` : '';
+    const name = err?.name && err.name !== 'Error' ? `[${err.name}] ` : '';
+    throw new FrmError(`request failed: ${name}${err?.message ?? err}${cause}`, ep);
   }
   clearTimeout(timer);
   if (diagTimer) clearTimeout(diagTimer);

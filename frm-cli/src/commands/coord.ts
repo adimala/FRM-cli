@@ -16,6 +16,7 @@ import {
   type Located,
   type BBox2,
 } from '../coord.js';
+import { lookupBiome } from '../biomes.js';
 
 async function readStdin(): Promise<string> {
   if (process.stdin.isTTY) return '';
@@ -189,8 +190,26 @@ export async function dispatch(
       return { name, location: await resolvePlayerLocation(cfg, name) };
     }
 
+    case 'biome': {
+      let x: number | undefined;
+      let y: number | undefined;
+      if (typeof flags.from === 'string') {
+        const loc = await resolvePlayerLocation(cfg, flags.from);
+        x = loc.x;
+        y = loc.y;
+      } else {
+        x = num(rest[0]);
+        y = num(rest[1]);
+      }
+      if (x === undefined || y === undefined) {
+        throw new Error('biome requires <x> <y> or --from <player|me>');
+      }
+      const result = lookupBiome(x, y);
+      return { x, y, ...result };
+    }
+
     case undefined:
-      throw new Error('coord requires a sub-op: distance | nearest | bbox | nearest-landmark | cluster | inside | to-map | from-map | me | player');
+      throw new Error('coord requires a sub-op: distance | nearest | bbox | nearest-landmark | cluster | inside | to-map | from-map | me | player | biome');
 
     default:
       throw new Error(`unknown coord op: ${op}`);

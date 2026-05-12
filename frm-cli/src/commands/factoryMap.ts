@@ -12,51 +12,16 @@ import {
   type Located,
   type Point,
 } from '../coord.js';
+import type { FrmFactoryMapClusterOut, FrmFactoryMapOut } from '../frm-types-out.js';
 
 export const SCHEMA_VERSION = 4;
 const CACHE_PATH = resolve(process.cwd(), '.frm-cache', 'factory-map.json');
 
-export interface FactoryMapCluster {
-  id: string;
-  label: string;
-  memberIds: string[];
-  bbox: ReturnType<typeof bbox>;
-  zRange: { min: number; max: number; span: number };
-  buildingClasses: Record<string, number>;
-  power: {
-    consumedMW: number;
-    maxMW: number;
-    circuits: number[];
-    generation: { producedMW: number; capacityMW: number } | null;
-  };
-  overclock: { boostedCount: number; sloopedCount: number; avgClock: number; maxClock: number };
-  health: { total: number; idle: number; idlePct: number; starvedRecipes: string[] };
-  quadrant: string;
-  stories: { count: number; floors: Array<{ z: number; buildings: number; dominantOutputs: string[] }> };
-  recipeFlow: {
-    inputs: Array<{ item: string; theoreticalPerMin: number }>;
-    intermediates: Array<{ item: string; producedPerMin: number; consumedPerMin: number }>;
-    outputs: Array<{ item: string; theoreticalPerMin: number }>;
-  };
-  ports: {
-    trainStations: Array<{ id: string; name: string; location: Point; loadingPlatforms: number; unloadingPlatforms: number; activeItems: string[] }>;
-    droneStations: Array<{ id: string; name: string; location: Point; pairedStation: string; outboundItems: string[]; inboundItems: string[] }>;
-  };
-  storage: Array<{ id: string; name: string; location: Point; items: Array<{ item: string; amount: number }> }>;
-  nearestLandmark: { name: string; kind: string; distance: number } | null;
-  productionLineCount: number;
-}
+/** @deprecated Use FrmFactoryMapClusterOut from frm-types-out.js instead. */
+export type FactoryMapCluster = FrmFactoryMapClusterOut;
 
-export interface FactoryMap {
-  schemaVersion: number;
-  generatedAt: string;
-  radius: number;
-  autoRadius: boolean;
-  inputBuildings: number;
-  totalBuildings: number;
-  noiseBuildings: number;
-  clusters: FactoryMapCluster[];
-}
+/** @deprecated Use FrmFactoryMapOut from frm-types-out.js instead. */
+export type FactoryMap = FrmFactoryMapOut;
 
 interface FactoryRow {
   kind: 'factory' | 'generator';

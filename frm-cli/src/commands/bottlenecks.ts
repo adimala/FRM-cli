@@ -1,5 +1,6 @@
 import { get } from '../client.js';
 import type { Config } from '../env.js';
+import type { FrmBottlenecksOut } from '../frm-types-out.js';
 
 // `frm bottlenecks` — classify each starved item by producer-side data, then surface
 // saturated belts globally. Does not attempt to attach belts to specific items
@@ -52,7 +53,7 @@ function classify(r: ProdRow): { status: Status; recommendation: string } {
 export async function bottlenecks(
   cfg: Config,
   opts: { threshold?: number; top?: number } = {}
-) {
+): Promise<FrmBottlenecksOut> {
   const threshold = opts.threshold ?? 90;
 
   const [prodData, throughputData] = await Promise.all([
