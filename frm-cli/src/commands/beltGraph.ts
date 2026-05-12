@@ -1,7 +1,6 @@
 import { get } from '../client.js';
 import type { Config } from '../env.js';
 import { distance3D } from '../coord.js';
-import { fetchFactory } from './reads.js';
 
 // Raw shape from /getBelts and /getPipes (identical structure).
 interface RawSegment {
@@ -26,6 +25,10 @@ interface RawJunction {
   Name: string;
   ClassName: string;
   location: { x: number; y: number; z: number };
+  // Splitters, mergers, and pipe-junctions all expose a world-space BoundingBox that already
+  // encompasses their belt/pipe ports (~200 cm half-extent in XY). Used to make junction snap
+  // distance directly comparable with building snap distance.
+  BoundingBox?: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } };
   Splitter?: { Left: string[]; Center: string[]; Right: string[] };
   PriorityMerger?: { Left: number; Center: number; Right: number };
 }
@@ -89,7 +92,7 @@ export interface Segment {
   connected1: boolean;
   lengthCm: number;
   capacityPerMin: number;
-  tier: string;  // 'Mk1'–'Mk5' (or 'Mk6+', 'unknown' for lifts/pipes/non-standard)
+  tier: string;  // belts & lifts: 'Mk1'…'Mk6' (or 'Mk6+'); pipes: 'Mk1'|'Mk2'; 'unknown' otherwise
 }
 
 export interface JunctionRef {
@@ -114,7 +117,7 @@ export interface BuildingRef {
   id: string;
   name: string;
   className: string;
-  location: { x: number; y: number; z: number };
+  location: { x: number; y: number; z: number; rotation?: number };
 }
 
 // A single in-game Conveyor Throughput Monitor matched to a chain segment.
@@ -130,6 +133,23 @@ export interface ThroughputMonitor {
 // Top-level monitor entry in BeltGraphResult — same as ThroughputMonitor but includes chainId.
 export interface ThroughputMonitorResult extends ThroughputMonitor {
   chainId: number | null;      // null if the monitor could not be matched to any chain
+}
+
+export interface FloorHoleEnd {
+  end: 'start' | 'end';
+  partnerChainId: number;
+  partnerEnd: 'start' | 'end';
+  distanceCm: number;
+}
+
+// A chain end that connects through a storage container to another chain.
+// buildingId matches the startBuilding.id or endBuilding.id already resolved on this chain.
+// A chain can loop back to the same container at both ends (self-loop) — that's valid topology.
+export interface StoragePassthroughEnd {
+  end: 'start' | 'end';
+  buildingId: string;
+  partnerChainId: number;
+  partnerEnd: 'start' | 'end';
 }
 
 export interface Chain {
@@ -155,6 +175,11 @@ export interface Chain {
   // Likely an inline attachment (lift into belt, belt into inline splitter/merger) or
   // snap radius too small. NOT a false positive from a nearby-but-unconnected building.
   unresolvedEnds: ('start' | 'end')[];
+  // Lift ends matched to another lift through a conveyor floor-hole building.
+  // The floor-hole itself is not in FRM data; matched by same-Z proximity (ΔZ<100cm, ΔXY<800cm).
+  floorHoleEnds: FloorHoleEnd[];
+  // Chain ends that connect through a storage container to another chain (topology traversal).
+  storagePassthroughEnds: StoragePassthroughEnd[];
   // Throughput monitors sitting on this chain's segments (belt mode only; always [] in pipe mode).
   monitors: ThroughputMonitor[];
 }
@@ -176,6 +201,8 @@ export interface ChainSummary {
   endBuilding: BuildingRef | null;
   danglingEnds: ('start' | 'end')[];
   unresolvedEnds: ('start' | 'end')[];
+  floorHoleEnds: FloorHoleEnd[];
+  storagePassthroughEnds: StoragePassthroughEnd[];
   monitors: ThroughputMonitor[];
   startLocation: { x: number; y: number; z: number } | undefined;
   endLocation: { x: number; y: number; z: number } | undefined;
@@ -207,6 +234,8 @@ export interface BeltGraphResult {
   mixedTierChainCount: number;  // chains where bottleneckTier !== tier (a downgrade exists)
   rawMonitors: number;          // total Conveyor Throughput Monitors (0 in pipe mode)
   monitoredChainCount: number;  // chains that have ≥1 monitor assigned
+  floorHoleChainCount: number;  // chains with ≥1 floor-hole end matched to a partner
+  storagePassthroughChainCount: number;  // chains with ≥1 storage container pass-through link
   junctionNodes: JunctionNode[];
   monitors: ThroughputMonitorResult[];  // all monitors with chain assignments (belt mode only)
   chains: Chain[] | ChainSummary[];
@@ -251,6 +280,20 @@ class SpatialIndex {
     }
     return out;
   }
+}
+
+// ---------- point-to-AABB distance ----------
+
+// Returns 0 if the point is inside the box; otherwise returns the Euclidean distance
+// from the point to the nearest face of the box.
+function ptToAABB(
+  p: { x: number; y: number; z: number },
+  box: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } },
+): number {
+  const dx = Math.max(box.min.x - p.x, 0, p.x - box.max.x);
+  const dy = Math.max(box.min.y - p.y, 0, p.y - box.max.y);
+  const dz = Math.max(box.min.z - p.z, 0, p.z - box.max.z);
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
 // ---------- point-to-segment distance ----------
@@ -312,7 +355,15 @@ function orderChain(segs: TaggedSegment[], snapRadiusCm: number): TaggedSegment[
     const candidates = loc0idx.findNear(current.raw.location1, snapRadiusCm)
       .filter(({ segIdx }) => !visited.has(segs[segIdx].raw.ID));
     if (candidates.length === 0) break;
-    const { segIdx } = candidates[0];
+    // Closest-wins: at a Y-merge or dense bend, multiple seg-starts can land within snapRadius;
+    // the physically-correct next link is the one closest to current.location1.
+    let bestIdx = candidates[0].segIdx;
+    let bestDist = distance3D(current.raw.location1, segs[bestIdx].raw.location0);
+    for (let k = 1; k < candidates.length; k++) {
+      const d = distance3D(current.raw.location1, segs[candidates[k].segIdx].raw.location0);
+      if (d < bestDist) { bestDist = d; bestIdx = candidates[k].segIdx; }
+    }
+    const segIdx = bestIdx;
     const next = segs[segIdx];
     ordered.push(next);
     remaining.delete(next.raw.ID);
@@ -396,8 +447,8 @@ export function buildChains(tagged: TaggedSegment[], snapRadiusCm: number, pipeM
         connected1: !!t.raw.Connected1,
         lengthCm: t.raw.Length ?? 0,
         capacityPerMin: rawIpm,
-        tier: t.kind === 'belt' ? capacityToTier(rawIpm, 'belt')
-            : t.kind === 'lift' ? 'lift'
+        // Lifts share the belt tier ladder (Mk1=60 … Mk6=1200) and contribute to bottleneck calc.
+        tier: t.kind === 'belt' || t.kind === 'lift' ? capacityToTier(rawIpm, 'belt')
             : 'unknown',
       };
     });
@@ -405,12 +456,13 @@ export function buildChains(tagged: TaggedSegment[], snapRadiusCm: number, pipeM
     const nominalIpm: number = firstNonLift.kind === 'pipe'
       ? pipeClassToCapacity(firstNonLift.raw.ClassName ?? '').ipm
       : firstNonLift.raw.ItemsPerMinute ?? 0;
-    const nominalTier: string = firstNonLift.kind === 'lift' ? 'lift'
-      : firstNonLift.kind === 'pipe' ? pipeClassToCapacity(firstNonLift.raw.ClassName ?? '').tier
+    const nominalTier: string = firstNonLift.kind === 'pipe'
+      ? pipeClassToCapacity(firstNonLift.raw.ClassName ?? '').tier
       : capacityToTier(nominalIpm, 'belt');
 
-    // Bottleneck = lowest-capacity non-lift segment (lifts have a separate capacity curve).
-    const conveyorSegs = mappedSegments.filter((s) => s.kind === 'belt' || s.kind === 'pipe');
+    // Bottleneck = lowest-capacity conveyor segment. Lifts use the same belt tier ladder
+    // (Mk1=60 … Mk6=1200) so a low-tier lift on a high-tier belt run is a real downgrade.
+    const conveyorSegs = mappedSegments.filter((s) => s.kind === 'belt' || s.kind === 'pipe' || s.kind === 'lift');
     let bottleneckIpm = nominalIpm;
     let bottleneckTier = nominalTier;
     if (conveyorSegs.length > 0) {
@@ -439,6 +491,8 @@ export function buildChains(tagged: TaggedSegment[], snapRadiusCm: number, pipeM
       endBuilding: null,
       danglingEnds,
       unresolvedEnds: [],
+      floorHoleEnds: [],
+      storagePassthroughEnds: [],
       monitors: [],
     });
   }
@@ -449,19 +503,34 @@ export function buildChains(tagged: TaggedSegment[], snapRadiusCm: number, pipeM
 
 // ---------- junction resolution ----------
 
-// Annotate chain endpoints with nearby smart splitters / priority mergers and recompute
-// danglingEnds. Uses a larger snap radius than belt stitching because getSplitterMerger.location
-// is the building centre, not a belt port; the port-to-centre offset can be ~100–200 cm.
+// Per-chain-end junction match distance, threaded out of resolveJunctions so that
+// resolveBuildings can do cross-entity closest-wins arbitration (promote a building over a
+// junction when the building is closer to the same endpoint).
+// Per-end match info: AABB face-distance (primary) and AABB-centre distance (tie-break).
+// Center-distance is the tiebreaker when multiple entities envelop the same point (dist=0):
+// the more-specific match — smaller AABB / closer centre — wins. Large buildings (refinery
+// AABB ~1000×2200×3000 cm) can swallow whole junction clusters in their footprint, so a
+// junction stacked on a building must out-rank the building via the centre-distance tiebreak.
+export type EndMatch = { dist: number; centerDist: number };
+export type JunctionMatchDist = Map<number, { start?: EndMatch; end?: EndMatch }>;
+
+// Annotate chain endpoints with the closest nearby junction (smart splitter, priority merger,
+// plain splitter/merger, or pipe-junction). Closest-wins, using AABB distance when the
+// junction has a BoundingBox (all of them do in current FRM builds) and centre distance as a
+// fallback. AABB distance is directly comparable with the building AABB distance computed in
+// resolveBuildings, so the same metric can be used for cross-entity arbitration.
 //
-// Plain (dumb) splitters/mergers are invisible to /getSplitterMerger — chains ending at a
-// plain splitter will remain in danglingEnds until resolveBuildings clears them (if the
-// plain splitter happens to be close to a factory building — unlikely) or stay dangling.
+// Plain (dumb) splitters/mergers ARE returned by /getSplitterMerger (despite older docs
+// claiming otherwise). They resolve to type: 'plain' and are matched normally by this pass.
+//
+// The junctionNodes summary is no longer built here — it is derived from the final chain state
+// (after resolveBuildings may have demoted some junction matches) by buildJunctionNodes.
 export function resolveJunctions(
   chains: Chain[],
   rawJunctions: RawJunction[],
-  junctionSnapCm: number,
-): { chains: Chain[]; junctionNodes: JunctionNode[] } {
-  if (rawJunctions.length === 0) return { chains, junctionNodes: [] };
+  junctionMarginCm: number,
+): { chains: Chain[]; matchDist: JunctionMatchDist } {
+  if (rawJunctions.length === 0) return { chains, matchDist: new Map() };
 
   const junctionRefs: JunctionRef[] = rawJunctions.map((j) => ({
     id: j.ID,
@@ -473,114 +542,418 @@ export function resolveJunctions(
     location: j.location,
   }));
 
-  const jIdx = new SpatialIndex(junctionSnapCm * 2);
-  for (let i = 0; i < junctionRefs.length; i++) {
-    jIdx.add(i, 0, junctionRefs[i].location);
+  // Index by AABB centre (matches the resolveBuildings convention). For junctions with no
+  // BoundingBox, fall back to the FRM-reported location.
+  const indexed = rawJunctions.map((j, i) => {
+    if (j.BoundingBox) {
+      const cx = (j.BoundingBox.min.x + j.BoundingBox.max.x) / 2;
+      const cy = (j.BoundingBox.min.y + j.BoundingBox.max.y) / 2;
+      const cz = (j.BoundingBox.min.z + j.BoundingBox.max.z) / 2;
+      const halfDiag = distance3D({ x: cx, y: cy, z: cz }, j.BoundingBox.max);
+      return { idx: i, centre: { x: cx, y: cy, z: cz }, halfDiag, box: j.BoundingBox };
+    }
+    return { idx: i, centre: j.location, halfDiag: 0, box: undefined as undefined };
+  });
+
+  const maxHalfDiag = indexed.reduce((m, e) => Math.max(m, e.halfDiag), 0);
+  const searchRadius = maxHalfDiag + junctionMarginCm;
+
+  const jIdx = new SpatialIndex(searchRadius * 2);
+  for (const e of indexed) jIdx.add(e.idx, 0, e.centre);
+
+  function snapJunction(pt: { x: number; y: number; z: number }): { ref: JunctionRef; dist: number; centerDist: number } | null {
+    const candidates = jIdx.findNear(pt, searchRadius);
+    if (candidates.length === 0) return null;
+    let best: { ref: JunctionRef; dist: number; centerDist: number } | null = null;
+    for (const { segIdx } of candidates) {
+      const e = indexed[segIdx];
+      const dist = e.box ? ptToAABB(pt, e.box) : distance3D(pt, e.centre);
+      if (dist > junctionMarginCm) continue;
+      const centerDist = distance3D(pt, e.centre);
+      // Primary: smallest AABB face-distance. Tie-break: closest AABB centre (more-specific match).
+      if (!best || dist < best.dist || (dist === best.dist && centerDist < best.centerDist)) {
+        best = { ref: junctionRefs[segIdx], dist, centerDist };
+      }
+    }
+    return best;
   }
 
-  const junctionConnections = new Map<number, Array<{ chainId: number; end: 'start' | 'end' }>>();
+  const matchDist: JunctionMatchDist = new Map();
 
   const updatedChains = chains.map((chain) => {
     let startJunction: JunctionRef | null = null;
     let endJunction: JunctionRef | null = null;
+    const dists: { start?: EndMatch; end?: EndMatch } = {};
 
     const startPt = chain.segments[0]?.location0;
     const endPt = chain.segments[chain.segments.length - 1]?.location1;
 
-    // Only search when Connected=true — prevents false matches from overlapping/nearby belts.
     if (startPt && chain.startConnected) {
-      const near = jIdx.findNear(startPt, junctionSnapCm);
-      if (near.length > 0) {
-        startJunction = junctionRefs[near[0].segIdx];
-        const list = junctionConnections.get(near[0].segIdx) ?? [];
-        list.push({ chainId: chain.chainId, end: 'start' });
-        junctionConnections.set(near[0].segIdx, list);
-      }
+      const m = snapJunction(startPt);
+      if (m) { startJunction = m.ref; dists.start = { dist: m.dist, centerDist: m.centerDist }; }
     }
-
     if (endPt && chain.endConnected) {
-      const near = jIdx.findNear(endPt, junctionSnapCm);
-      if (near.length > 0) {
-        endJunction = junctionRefs[near[0].segIdx];
-        const list = junctionConnections.get(near[0].segIdx) ?? [];
-        list.push({ chainId: chain.chainId, end: 'end' });
-        junctionConnections.set(near[0].segIdx, list);
-      }
+      const m = snapJunction(endPt);
+      if (m) { endJunction = m.ref; dists.end = { dist: m.dist, centerDist: m.centerDist }; }
     }
 
-    // danglingEnds is set by buildChains from Connected=false and is not recomputed here.
+    if (dists.start !== undefined || dists.end !== undefined) matchDist.set(chain.chainId, dists);
+
     return { ...chain, startJunction, endJunction };
   });
 
-  const junctionNodes: JunctionNode[] = rawJunctions
+  return { chains: updatedChains, matchDist };
+}
+
+// Derive junctionNodes from the final chain state (post resolveBuildings, post any other
+// arbitration). This is the single source of truth for the .connectedChainEnds map — any earlier
+// match that was demoted to a building will not appear here.
+export function buildJunctionNodes(chains: Chain[], rawJunctions: RawJunction[]): JunctionNode[] {
+  if (rawJunctions.length === 0) return [];
+
+  const byId = new Map<string, number>();
+  rawJunctions.forEach((j, i) => byId.set(j.ID, i));
+
+  const connections = new Map<number, Array<{ chainId: number; end: 'start' | 'end' }>>();
+  for (const chain of chains) {
+    if (chain.startJunction) {
+      const i = byId.get(chain.startJunction.id);
+      if (i !== undefined) {
+        const list = connections.get(i) ?? [];
+        list.push({ chainId: chain.chainId, end: 'start' });
+        connections.set(i, list);
+      }
+    }
+    if (chain.endJunction) {
+      const i = byId.get(chain.endJunction.id);
+      if (i !== undefined) {
+        const list = connections.get(i) ?? [];
+        list.push({ chainId: chain.chainId, end: 'end' });
+        connections.set(i, list);
+      }
+    }
+  }
+
+  return rawJunctions
     .map((j, i): JunctionNode | null => {
-      const connections = junctionConnections.get(i);
-      if (!connections || connections.length === 0) return null;
-      const ref = junctionRefs[i];
+      const list = connections.get(i);
+      if (!list || list.length === 0) return null;
+      const ref: JunctionRef = {
+        id: j.ID,
+        name: j.Name,
+        type: j.Splitter ? 'smart-splitter'
+            : j.PriorityMerger ? 'priority-merger'
+            : j.ClassName?.includes('PipelineJunction') ? 'pipe-junction'
+            : 'plain',
+        location: j.location,
+      };
       const rules: JunctionNode['rules'] = j.Splitter
         ? { left: j.Splitter.Left, center: j.Splitter.Center, right: j.Splitter.Right }
         : j.PriorityMerger
         ? { left: j.PriorityMerger.Left, center: j.PriorityMerger.Center, right: j.PriorityMerger.Right }
         : null;
-      return { ...ref, connectedChainEnds: connections, rules };
+      return { ...ref, connectedChainEnds: list, rules };
     })
     .filter((j): j is JunctionNode => j !== null);
-
-  return { chains: updatedChains, junctionNodes };
 }
 
 // ---------- building resolution ----------
 
-// Annotate chain endpoints with the nearest factory building and recompute danglingEnds.
-// Uses a generous snap radius because getFactory.location is the building centre, not a port.
-// Large buildings (assemblers, refineries) can have port-to-centre offsets of 500–700 cm.
-//
+type BuildingAABB = { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } };
+type SnapBuilding = { id: string; name: string; className: string; location: { x: number; y: number; z: number; rotation?: number }; boundingBox?: BuildingAABB };
+
 // A chain end is truly dangling only after all three passes (buildChains → resolveJunctions
 // → resolveBuildings) leave it unresolved: Connected=false, no junction, no building.
+//
+// marginCm is an AABB inflation margin — a belt endpoint is considered connected to a building
+// if ptToAABB(endpoint, building.BoundingBox) ≤ marginCm. Buildings without BoundingBox fall
+// back to centre+margin. Typical value: 100cm (covers belt port misalignment at building edges).
+//
+// Cross-entity arbitration: if a chain end already has a junction match from resolveJunctions,
+// this pass still runs and compares AABB distances. The closer match wins; the loser is cleared.
+// Both passes now use ptToAABB so the distances are directly comparable.
 export function resolveBuildings(
   chains: Chain[],
-  buildings: Array<{ id: string; name: string; className: string; location: { x: number; y: number; z: number } }>,
-  buildingSnapCm: number,
+  buildings: SnapBuilding[],
+  marginCm: number,
+  junctionMatchDist: JunctionMatchDist = new Map(),
 ): Chain[] {
   if (buildings.length === 0) return chains;
 
-  const bIdx = new SpatialIndex(buildingSnapCm * 2);
-  for (let i = 0; i < buildings.length; i++) {
-    bIdx.add(i, 0, buildings[i].location);
+  // Derive AABB centre and half-diagonal for each building.
+  // AABB centre is used as the SpatialIndex key — FRM location (actor pivot) can be offset from
+  // the geometric centre for large buildings like train stations, which would break the 3×3×3
+  // cell search if keyed on pivot.
+  const indexed = buildings.map(b => {
+    if (b.boundingBox) {
+      const cx = (b.boundingBox.min.x + b.boundingBox.max.x) / 2;
+      const cy = (b.boundingBox.min.y + b.boundingBox.max.y) / 2;
+      const cz = (b.boundingBox.min.z + b.boundingBox.max.z) / 2;
+      const halfDiag = distance3D({ x: cx, y: cy, z: cz }, b.boundingBox.max);
+      return { bldg: b, centre: { x: cx, y: cy, z: cz }, halfDiag };
+    }
+    return { bldg: b, centre: b.location, halfDiag: 0 };
+  });
+
+  const maxHalfDiag = indexed.reduce((m, e) => Math.max(m, e.halfDiag), 0);
+  const searchRadius = maxHalfDiag + marginCm;
+
+  const bIdx = new SpatialIndex(searchRadius * 2);
+  for (let i = 0; i < indexed.length; i++) {
+    bIdx.add(i, 0, indexed[i].centre);
   }
 
+  function snapPoint(pt: { x: number; y: number; z: number }): { ref: BuildingRef; dist: number; centerDist: number } | null {
+    const candidates = bIdx.findNear(pt, searchRadius);
+    if (candidates.length === 0) return null;
+    let best: { ref: BuildingRef; dist: number; centerDist: number } | null = null;
+    for (const { segIdx } of candidates) {
+      const { bldg, centre } = indexed[segIdx];
+      const dist = bldg.boundingBox
+        ? ptToAABB(pt, bldg.boundingBox)
+        : distance3D(pt, bldg.location);
+      if (dist > marginCm) continue;
+      const centerDist = distance3D(pt, centre);
+      if (!best || dist < best.dist || (dist === best.dist && centerDist < best.centerDist)) {
+        best = {
+          ref: { id: bldg.id, name: bldg.name, className: bldg.className, location: bldg.location },
+          dist, centerDist,
+        };
+      }
+    }
+    return best;
+  }
+
+  // Cross-entity arbitration: smaller AABB face-distance wins; on AABB-distance tie, smaller
+  // centre-distance wins (more-specific match). This handles the common case where a junction
+  // sits inside a refinery's huge AABB (both at AABB-dist 0) — the junction's centre is much
+  // closer than the refinery's, so the junction correctly wins.
   return chains.map((chain) => {
+    const startPt = chain.segments[0]?.location0;
+    const endPt = chain.segments[chain.segments.length - 1]?.location1;
+    const juncDists = junctionMatchDist.get(chain.chainId);
+
+    let startJunction: JunctionRef | null = chain.startJunction;
+    let endJunction: JunctionRef | null = chain.endJunction;
     let startBuilding: BuildingRef | null = null;
     let endBuilding: BuildingRef | null = null;
 
-    const startPt = chain.segments[0]?.location0;
-    const endPt = chain.segments[chain.segments.length - 1]?.location1;
+    const buildingBeats = (b: EndMatch, j: EndMatch | undefined): boolean => {
+      if (!j) return true;
+      if (b.dist < j.dist) return true;
+      if (b.dist > j.dist) return false;
+      return b.centerDist < j.centerDist;
+    };
 
-    // Only search when Connected=true and no junction already resolved.
-    if (startPt && chain.startConnected && !chain.startJunction) {
-      const near = bIdx.findNear(startPt, buildingSnapCm);
-      if (near.length > 0) {
-        const b = buildings[near[0].segIdx];
-        startBuilding = { id: b.id, name: b.name, className: b.className, location: b.location };
+    if (startPt && chain.startConnected) {
+      const m = snapPoint(startPt);
+      if (m && buildingBeats({ dist: m.dist, centerDist: m.centerDist }, juncDists?.start)) {
+        startBuilding = m.ref;
+        startJunction = null;
       }
     }
 
-    if (endPt && chain.endConnected && !chain.endJunction) {
-      const near = bIdx.findNear(endPt, buildingSnapCm);
-      if (near.length > 0) {
-        const b = buildings[near[0].segIdx];
-        endBuilding = { id: b.id, name: b.name, className: b.className, location: b.location };
+    if (endPt && chain.endConnected) {
+      const m = snapPoint(endPt);
+      if (m && buildingBeats({ dist: m.dist, centerDist: m.centerDist }, juncDists?.end)) {
+        endBuilding = m.ref;
+        endJunction = null;
       }
     }
 
-    // unresolvedEnds: Connected=true but nothing matched by either resolution pass.
-    // Typical causes: inline attachment (lift/splitter/merger on belt), or snap radius too small.
+    // unresolvedEnds: Connected=true but nothing matched after arbitration.
     const unresolvedEnds: ('start' | 'end')[] = [];
-    if (chain.startConnected && !chain.startJunction && !startBuilding) unresolvedEnds.push('start');
-    if (chain.endConnected && !chain.endJunction && !endBuilding) unresolvedEnds.push('end');
+    if (chain.startConnected && !startJunction && !startBuilding) unresolvedEnds.push('start');
+    if (chain.endConnected && !endJunction && !endBuilding) unresolvedEnds.push('end');
 
-    return { ...chain, startBuilding, endBuilding, unresolvedEnds };
+    return { ...chain, startJunction, endJunction, startBuilding, endBuilding, unresolvedEnds };
   });
+}
+
+// ---------- lift floor-hole passthrough ----------
+
+// Conveyor floor-hole buildings are not in FRM data, but they physically connect two lift ends
+// at the same Z level with a small horizontal offset (~400 cm observed). This pass identifies
+// those pairs: both ends must be Connected=true, kind=lift, still in unresolvedEnds, ΔZ<100cm,
+// ΔXY<800cm. Matched ends move from unresolvedEnds to floorHoleEnds.
+export function resolveLiftPassthrough(
+  chains: Chain[],
+  toleranceZcm = 100,
+  toleranceXYcm = 800,
+): Chain[] {
+  // Collect candidate endpoints: unresolved lift ends with Connected=true.
+  type Candidate = {
+    chainIndex: number;
+    end: 'start' | 'end';
+    pt: { x: number; y: number; z: number };
+  };
+
+  const candidates: Candidate[] = [];
+  for (let ci = 0; ci < chains.length; ci++) {
+    const chain = chains[ci];
+    const firstSeg = chain.segments[0];
+    const lastSeg = chain.segments[chain.segments.length - 1];
+
+    if (
+      chain.unresolvedEnds.includes('start') &&
+      firstSeg?.kind === 'lift' &&
+      chain.startConnected
+    ) {
+      candidates.push({ chainIndex: ci, end: 'start', pt: firstSeg.location0 });
+    }
+    if (
+      chain.unresolvedEnds.includes('end') &&
+      lastSeg?.kind === 'lift' &&
+      chain.endConnected
+    ) {
+      candidates.push({ chainIndex: ci, end: 'end', pt: lastSeg.location1 });
+    }
+  }
+
+  if (candidates.length < 2) return chains;
+
+  // Greedy closest-first matching. Each candidate matched at most once.
+  const matched = new Set<number>(); // index into candidates[]
+  const pairs: Array<[number, number, number]> = []; // [candA, candB, distCm]
+
+  for (let i = 0; i < candidates.length; i++) {
+    if (matched.has(i)) continue;
+    const a = candidates[i];
+    let bestJ = -1;
+    let bestDist = Infinity;
+
+    for (let j = i + 1; j < candidates.length; j++) {
+      if (matched.has(j)) continue;
+      const b = candidates[j];
+      // Skip same chain — a chain can't be its own floor-hole partner.
+      if (a.chainIndex === b.chainIndex) continue;
+      const dz = Math.abs(a.pt.z - b.pt.z);
+      if (dz > toleranceZcm) continue;
+      const dxy = Math.sqrt((a.pt.x - b.pt.x) ** 2 + (a.pt.y - b.pt.y) ** 2);
+      if (dxy > toleranceXYcm) continue;
+      const d3d = Math.sqrt(dxy ** 2 + dz ** 2);
+      if (d3d < bestDist) { bestDist = d3d; bestJ = j; }
+    }
+
+    if (bestJ >= 0) {
+      matched.add(i);
+      matched.add(bestJ);
+      pairs.push([i, bestJ, Math.round(bestDist)]);
+    }
+  }
+
+  if (pairs.length === 0) return chains;
+
+  // Apply annotations.
+  const updatedChains = chains.map((c) => ({ ...c, unresolvedEnds: [...c.unresolvedEnds], floorHoleEnds: [...c.floorHoleEnds] }));
+
+  for (const [ai, bi, distCm] of pairs) {
+    const a = candidates[ai];
+    const b = candidates[bi];
+    const chainA = updatedChains[a.chainIndex];
+    const chainB = updatedChains[b.chainIndex];
+
+    chainA.floorHoleEnds.push({ end: a.end, partnerChainId: chainB.chainId, partnerEnd: b.end, distanceCm: distCm });
+    chainA.unresolvedEnds = chainA.unresolvedEnds.filter((e) => e !== a.end);
+
+    chainB.floorHoleEnds.push({ end: b.end, partnerChainId: chainA.chainId, partnerEnd: a.end, distanceCm: distCm });
+    chainB.unresolvedEnds = chainB.unresolvedEnds.filter((e) => e !== b.end);
+  }
+
+  return updatedChains;
+}
+
+// ---------- storage container pass-through ----------
+
+// Storage containers can pass items from one belt chain to another (Mk1: 1-in/1-out,
+// Mk2: 2-in/2-out). This pass links chain-ends that already resolved to the same
+// storage container building via resolveBuildings, recording them as pass-through partners.
+// Personal lockers and integrated storage have no external belts and are excluded.
+const STORAGE_PASSTHROUGH_CLASSES = new Set([
+  'Build_StorageContainerMk1_C',
+  'Build_StorageContainerMk2_C',
+  'Build_CentralStorage_C',
+]);
+
+export function resolveStoragePassthrough(chains: Chain[]): Chain[] {
+  type Entry = {
+    chainIndex: number;
+    end: 'start' | 'end';
+    endPos: { x: number; y: number; z: number };
+    containerLoc: { x: number; y: number; z: number; rotation?: number };
+  };
+
+  // Map buildingId → entries for all storage-class buildings.
+  const byBuilding = new Map<string, Entry[]>();
+
+  for (let i = 0; i < chains.length; i++) {
+    const chain = chains[i];
+    const firstPt = chain.segments[0]?.location0;
+    const lastPt = chain.segments[chain.segments.length - 1]?.location1;
+
+    if (chain.startBuilding && STORAGE_PASSTHROUGH_CLASSES.has(chain.startBuilding.className) && firstPt) {
+      const list = byBuilding.get(chain.startBuilding.id) ?? [];
+      list.push({ chainIndex: i, end: 'start', endPos: firstPt, containerLoc: chain.startBuilding.location });
+      byBuilding.set(chain.startBuilding.id, list);
+    }
+    if (chain.endBuilding && STORAGE_PASSTHROUGH_CLASSES.has(chain.endBuilding.className) && lastPt) {
+      const list = byBuilding.get(chain.endBuilding.id) ?? [];
+      list.push({ chainIndex: i, end: 'end', endPos: lastPt, containerLoc: chain.endBuilding.location });
+      byBuilding.set(chain.endBuilding.id, list);
+    }
+  }
+
+  const updatedChains = chains.map((c) => ({
+    ...c,
+    storagePassthroughEnds: [...c.storagePassthroughEnds],
+  }));
+
+  for (const [buildingId, entries] of byBuilding) {
+    if (entries.length < 2) continue;
+
+    // Determine which face each endpoint is on using the container's length axis.
+    // Storage containers are long in their local Y direction (bbox_y=1100cm for Mk1/Mk2).
+    // At FRM rotation θ (compass degrees: 0=North, 90=East) the length axis in world space is
+    // (sin(θ_rad), cos(θ_rad)) — North-South at θ=0, East-West at θ=90.
+    // Sign of the projection onto this axis tells us which of the two end faces the belt connects to.
+    // Endpoints with OPPOSITE signs are on opposite faces and can pass through.
+    const θ = (entries[0].containerLoc.rotation ?? 0) * (Math.PI / 180);
+    const axisX = Math.sin(θ);
+    const axisY = Math.cos(θ);
+    const cx = entries[0].containerLoc.x;
+    const cy = entries[0].containerLoc.y;
+
+    const withFace = entries.map((e) => {
+      const proj = (e.endPos.x - cx) * axisX + (e.endPos.y - cy) * axisY;
+      return { ...e, faceSign: Math.sign(proj) };  // +1 or -1; 0 = ambiguous (endpoint at center)
+    });
+
+    // A container is a shared inventory: any item that enters from any port mixes into one pool,
+    // and any output port draws from that same pool. This makes the container a full intersection —
+    // once the container has chain-ends on BOTH faces (i.e. it's active as both a receiver and
+    // a supplier), ALL connected chains are reachable from ALL others, including same-face ones
+    // (e.g. two output ports on the same face both draw from the same source).
+    // A container where all chain-ends are on one face only is a terminal (pure input or pure
+    // output): no pass-through links are created.
+    const hasBothFaces = withFace.some((e) => e.faceSign === 1) && withFace.some((e) => e.faceSign === -1);
+    if (!hasBothFaces) continue;
+
+    for (const entry of withFace) {
+      const chain = updatedChains[entry.chainIndex];
+      for (const partner of withFace) {
+        // A chain can loop back to the same container at both ends — skip only exact duplicates.
+        if (partner.chainIndex === entry.chainIndex && partner.end === entry.end) continue;
+        chain.storagePassthroughEnds.push({
+          end: entry.end,
+          buildingId,
+          partnerChainId: updatedChains[partner.chainIndex].chainId,
+          partnerEnd: partner.end,
+        });
+      }
+    }
+  }
+
+  return updatedChains;
 }
 
 // ---------- monitor resolution ----------
@@ -662,8 +1035,13 @@ export async function beltGraph(
 ): Promise<BeltGraphResult> {
   const segmentEndpoint = opts.pipes ? '/getPipes' : '/getBelts';
   const snapRadius = opts.snapRadiusCm ?? 10;
-  const junctionSnap = opts.junctionSnapCm ?? 300;
-  const buildingSnap = opts.buildingSnapCm ?? 600;
+  // Both junction and building snap are now AABB-margins (distance to the AABB face) and use
+  // the same metric, so closest-wins arbitration between them is well-defined. Defaults of
+  // 100 cm tolerate normal port misalignment without admitting nearby-but-unconnected entities.
+  // Junction default was 500 cm pre-AABB (it was distance-to-centre); 100 cm is the equivalent
+  // tightness now that the AABB extent already encodes port reach.
+  const junctionSnap = opts.junctionSnapCm ?? 100;
+  const buildingSnap = opts.buildingSnapCm ?? 100;
   const includesLifts = !opts.pipes;
 
   // Belt mode: /getSplitterMerger for belt junctions (splitters/mergers).
@@ -672,19 +1050,55 @@ export async function beltGraph(
   const junctionEndpoint = opts.pipes ? '/getPipeJunctions' : '/getSplitterMerger';
 
   // Fetch all sources in parallel.
-  const [rawSegs, rawJunc, buildings, rawLiftsData, rawMonData] = await Promise.all([
+  const [rawSegs, rawJunc, buildings, rawLiftsData, rawMonData,
+         rawSinks, rawExtractors, rawGenerators, rawTrainStations, rawTruckStations, rawDroneStations,
+         rawStorage, rawHubTerminals, rawPortals] = await Promise.all([
     get(cfg, segmentEndpoint),
     get(cfg, junctionEndpoint),
-    fetchFactory(cfg),
+    get(cfg, '/getFactory'),  // raw — preserves BoundingBox; fetchFactory() would drop it
     includesLifts ? get(cfg, '/getLifts') : Promise.resolve([]),
     !opts.pipes ? get(cfg, '/getThroughputCounter') : Promise.resolve([]),
-  ]) as [unknown, unknown, unknown, unknown, unknown];
+    !opts.pipes ? get(cfg, '/getResourceSinkBuilding') : Promise.resolve([]),
+    !opts.pipes ? get(cfg, '/getExtractor') : Promise.resolve([]),
+    !opts.pipes ? get(cfg, '/getGenerators') : Promise.resolve([]),
+    !opts.pipes ? get(cfg, '/getTrainStation') : Promise.resolve([]),
+    !opts.pipes ? get(cfg, '/getTruckStation') : Promise.resolve([]),
+    !opts.pipes ? get(cfg, '/getDroneStation') : Promise.resolve([]),
+    !opts.pipes ? get(cfg, '/getStorageInv') : Promise.resolve([]),
+    !opts.pipes ? get(cfg, '/getHUBTerminal') : Promise.resolve([]),
+    !opts.pipes ? get(cfg, '/getPortal') : Promise.resolve([]),
+  ]) as [unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown];
 
   const segments: RawSegment[] = Array.isArray(rawSegs) ? rawSegs : [];
   const rawJunctions: RawJunction[] = Array.isArray(rawJunc) ? rawJunc : [];
-  const factoryBuildings = Array.isArray(buildings) ? buildings : [];
+  const factoryBuildings: any[] = Array.isArray(buildings) ? buildings : [];
   const lifts: RawSegment[] = Array.isArray(rawLiftsData) ? rawLiftsData : [];
   const rawMonitors: RawThroughputMonitor[] = Array.isArray(rawMonData) ? rawMonData : [];
+
+  // Normalise all belt-terminating building sources into a uniform shape for resolveBuildings.
+  // All FRM endpoints return BoundingBox as a world-space AABB — capture it so resolveBuildings
+  // can do accurate point-to-AABB distance matching instead of centre+radius.
+  function normBldg(arr: unknown[]): SnapBuilding[] {
+    return (arr as any[]).filter(b => b.location).map(b => ({
+      id: b.ID ?? b.id ?? '',
+      name: b.Name ?? b.name ?? '',
+      className: b.ClassName ?? b.className ?? '',
+      location: b.location,
+      boundingBox: b.BoundingBox ?? b.boundingBox ?? undefined,
+    }));
+  }
+  const allBuildings: SnapBuilding[] = [
+    ...normBldg(factoryBuildings),
+    ...normBldg(Array.isArray(rawSinks) ? rawSinks : []),
+    ...normBldg(Array.isArray(rawExtractors) ? rawExtractors : []),
+    ...normBldg(Array.isArray(rawGenerators) ? rawGenerators : []),
+    ...normBldg(Array.isArray(rawTrainStations) ? rawTrainStations : []),
+    ...normBldg(Array.isArray(rawTruckStations) ? rawTruckStations : []),
+    ...normBldg(Array.isArray(rawDroneStations) ? rawDroneStations : []),
+    ...normBldg(Array.isArray(rawStorage) ? rawStorage : []),
+    ...normBldg(Array.isArray(rawHubTerminals) ? rawHubTerminals : []),
+    ...normBldg(Array.isArray(rawPortals) ? rawPortals : []),
+  ];
 
   const segmentKind: 'belt' | 'pipe' = opts.pipes ? 'pipe' : 'belt';
   const tagged: TaggedSegment[] = [
@@ -693,9 +1107,16 @@ export async function beltGraph(
   ];
 
   const chains = buildChains(tagged, snapRadius, opts.pipes);
-  const { chains: junctionChains, junctionNodes } = resolveJunctions(chains, rawJunctions, junctionSnap);
-  const buildingChains = resolveBuildings(junctionChains, factoryBuildings, buildingSnap);
-  const { chains: resolvedChains, monitors: topLevelMonitors } = resolveMonitors(buildingChains, rawMonitors);
+  const { chains: junctionChains, matchDist } = resolveJunctions(chains, rawJunctions, junctionSnap);
+  // resolveBuildings does cross-entity arbitration: building wins over junction when AABB
+  // distance is lower or equal. matchDist threads the junction distances through for comparison.
+  const buildingChains = resolveBuildings(junctionChains, allBuildings, buildingSnap, matchDist);
+  const storageChains = resolveStoragePassthrough(buildingChains);
+  const liftChains = includesLifts ? resolveLiftPassthrough(storageChains) : storageChains;
+  const { chains: resolvedChains, monitors: topLevelMonitors } = resolveMonitors(liftChains, rawMonitors);
+  // junctionNodes derived from the FINAL chain state — any junction match demoted to a building
+  // by cross-entity arbitration is correctly absent here.
+  const junctionNodes = buildJunctionNodes(resolvedChains, rawJunctions);
 
   const displayed = opts.danglingOnly
     ? resolvedChains.filter((c) => c.danglingEnds.length > 0)
@@ -732,6 +1153,8 @@ export async function beltGraph(
         endBuilding: c.endBuilding,
         danglingEnds: c.danglingEnds,
         unresolvedEnds: c.unresolvedEnds,
+        floorHoleEnds: c.floorHoleEnds,
+        storagePassthroughEnds: c.storagePassthroughEnds,
         monitors: c.monitors,
         startLocation: c.segments[0]?.location0,
         endLocation: c.segments[c.segments.length - 1]?.location1,
@@ -764,6 +1187,8 @@ export async function beltGraph(
     mixedTierChainCount,
     rawMonitors: rawMonitors.length,
     monitoredChainCount: resolvedChains.filter((c) => c.monitors.length > 0).length,
+    floorHoleChainCount: resolvedChains.filter((c) => c.floorHoleEnds.length > 0).length,
+    storagePassthroughChainCount: resolvedChains.filter((c) => c.storagePassthroughEnds.length > 0).length,
     junctionNodes,
     monitors: topLevelMonitors,
     chains: chainOutput,
